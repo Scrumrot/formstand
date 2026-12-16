@@ -185,7 +185,7 @@ const projectFiles = (
           "@types/react-dom": "^19.0.0",
           "@vitejs/plugin-react": "^6.3.1",
           typescript: "^5.9.0",
-          vite: "^8.4.1",
+          vite: "^8.4.2",
         },
         stackblitz: { startCommand: "npm run dev" },
       },
