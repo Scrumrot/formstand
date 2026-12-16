@@ -53,6 +53,25 @@ describe("the blank of a schema behind a wrapper", () => {
     expect(blankOf(z.string().pipe(z.any().nullable())).clearable).toBe(false);
   });
 
+  // The blank arrives at the far side unchanged and is refused there.
+  it.each([
+    ["nullable", z.string().nullable().pipe(z.string().min(1, "Required"))],
+    ["optional", z.string().optional().pipe(z.string().min(1, "Required"))],
+    ["nullable, piped on to a transform", z.string().nullable().pipe(z.string().transform((s) => s.length))],
+  ])("is not accepted by a pipe whose far side refuses it: %s", (_, schema) => {
+    expect(blankOf(schema).clearable).toBe(false);
+    expect(schema.safeParse(emptyValueForSchema(schema)).success).toBe(false);
+  });
+
+  it.each([
+    ["transform", z.string().nullable().transform((s) => s ?? "").pipe(z.string())],
+    ["codec", z.codec(z.string().nullable(), z.string(), { decode: (s) => s ?? "", encode: (s) => s })],
+    ["default", z.string().default("x").pipe(z.string())],
+  ])("is accepted where a %s replaces it before the far side", (_, schema) => {
+    expect(blankOf(schema).clearable).toBe(true);
+    expect(schema.safeParse(emptyValueForSchema(schema)).success).toBe(true);
+  });
+
   it("is not looked for behind a preprocess, whose function meets the value first", () => {
     const schema = z.preprocess((s) => (s as string).trim(), z.string().optional());
     expect(blankOf(schema).clearable).toBe(false);
@@ -80,6 +99,20 @@ describe("clearing a control over a transformed field", () => {
     fireEvent.change(note as HTMLInputElement, { target: { value: "" } });
     expect(form.getState().values).toEqual({ qty: null, note: null });
     expect(schema.safeParse(form.getState().values).success).toBe(true);
+  });
+
+  it("keeps the author's message where the far side of a pipe is required", () => {
+    const form = createForm(
+      z.object({ name: z.string().nullable().pipe(z.string().min(1, "Required")) }),
+      { initialValues: { name: "Ada" } },
+    );
+    const { container } = render(<TextField form={form} path="name" />);
+    fireEvent.change(container.querySelector("input") as HTMLInputElement, {
+      target: { value: "" },
+    });
+    form.validate();
+    expect(form.getState().values).toEqual({ name: "" });
+    expect(form.getState().errors).toEqual({ name: ["Required"] });
   });
 
   it("is what useField says, for a control of one's own", () => {

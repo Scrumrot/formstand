@@ -198,6 +198,53 @@ const inputSideOf = (s: z.ZodType): z.ZodType => {
     : s;
 };
 
+// Whether what comes out of `s` is no longer the blank that went in. Asked
+// only of a schema the blank is known to get through.
+const replacesBlank = (s: z.ZodType): boolean => {
+  if (s instanceof z.ZodReadonly || s instanceof z.ZodCatch) {
+    return replacesBlank(s.def.innerType as z.ZodType);
+  }
+  if (s instanceof z.ZodPipe) {
+    return (
+      mapsValue(s) ||
+      replacesBlank(s.def.in as z.ZodType) ||
+      replacesBlank(s.def.out as z.ZodType)
+    );
+  }
+  return s instanceof z.ZodDefault || s instanceof z.ZodPrefault;
+};
+
+// A .transform() or a codec: its function decides what the far side sees.
+const mapsValue = (s: z.ZodPipe): boolean =>
+  s instanceof z.ZodCodec || s.def.out instanceof z.ZodTransform;
+
+// Does a blank the input side `takes` survive the rest of the schema? The
+// input side alone is not the answer for `.nullable().pipe(z.string().min(1,
+// "Required"))`, the "may start blank, must not stay blank" idiom: the null
+// reaches the far side as it is and is refused there with a type error, in
+// place of the message the author wrote for "". Past a transform, a codec or
+// a default the far side sees some other value, which cannot be judged
+// without running the user's code, so the input side's answer stands.
+const blankGetsThrough = (
+  s: z.ZodType,
+  takes: (taken: z.ZodType) => boolean,
+): boolean => {
+  if (s instanceof z.ZodReadonly || s instanceof z.ZodCatch) {
+    return blankGetsThrough(s.def.innerType as z.ZodType, takes);
+  }
+  // A preprocess is judged as it stands, as in inputSideOf.
+  if (!(s instanceof z.ZodPipe) || s.def.in instanceof z.ZodTransform) {
+    return takes(s);
+  }
+  const from = s.def.in as z.ZodType;
+  return (
+    blankGetsThrough(from, takes) &&
+    (mapsValue(s) ||
+      replacesBlank(from) ||
+      blankGetsThrough(s.def.out as z.ZodType, takes))
+  );
+};
+
 // Whether the schema ACCEPTS its own emptyValue as input — the judgment the
 // string-shaped bindings need before writing it on a cleared input. An
 // optional field takes undefined, a nullable one takes null, and a
@@ -206,18 +253,17 @@ const inputSideOf = (s: z.ZodType): z.ZodType => {
 // does NOT: its emptyValue is undefined only as the library-wide fallback,
 // and writing that would trade a visible "" the schema can at least judge
 // for a hole it rejects — which is why text and select bindings keep "" for
-// non-clearable fields. Asked of the same schema emptyValueForSchema's walk
-// starts from (inputSideOf), so the pair can never disagree about whether
-// the emptyValue is legal.
-export const isClearableSchema = (schema: z.ZodType): boolean => {
-  const taken = inputSideOf(schema);
-  return (
-    taken instanceof z.ZodOptional ||
-    taken instanceof z.ZodNullable ||
-    taken instanceof z.ZodDefault ||
-    taken instanceof z.ZodPrefault
+// non-clearable fields. A pipe is followed to its far side
+// (blankGetsThrough), so one that refuses the blank there is not clearable.
+export const isClearableSchema = (schema: z.ZodType): boolean =>
+  blankGetsThrough(
+    schema,
+    (taken) =>
+      taken instanceof z.ZodOptional ||
+      taken instanceof z.ZodNullable ||
+      taken instanceof z.ZodDefault ||
+      taken instanceof z.ZodPrefault,
   );
-};
 
 // One unwrap step for the lax structural walk below: wrappers that are
 // transparent to a path (optional/nullable/default/readonly/catch/pipe/...)
@@ -540,17 +586,18 @@ export const fieldSchemaForIntrospection = (
 // accept the hole JSON leaves behind, so an absent one must be filled.
 // Through a transform like the two above: a cleared `.optional().transform()`
 // holds undefined, which JSON drops, and filling that gap would bring back
-// what the user had cleared.
-export const schemaAcceptsUndefined = (schema: z.ZodType): boolean => {
-  const taken = inputSideOf(schema);
-  return (
-    taken instanceof z.ZodOptional ||
-    taken instanceof z.ZodDefault ||
-    taken instanceof z.ZodPrefault ||
-    (taken instanceof z.ZodNullable &&
-      schemaAcceptsUndefined(taken.unwrap() as z.ZodType))
+// what the user had cleared. An `.optional().pipe()` whose far side refuses
+// undefined is a required field, and is filled like one.
+export const schemaAcceptsUndefined = (schema: z.ZodType): boolean =>
+  blankGetsThrough(
+    schema,
+    (taken) =>
+      taken instanceof z.ZodOptional ||
+      taken instanceof z.ZodDefault ||
+      taken instanceof z.ZodPrefault ||
+      (taken instanceof z.ZodNullable &&
+        schemaAcceptsUndefined(taken.unwrap() as z.ZodType)),
   );
-};
 
 // Whether a gap fill may walk the keys of the value at `path`: false only
 // where the schema PROVABLY shapes the keys some other way. A union's keys
