@@ -169,13 +169,33 @@ export const prefixErrorKeys = (errors: ErrorMap, path: string): ErrorMap =>
 // states rather than guessing from runtime values.
 export const emptyValueForSchema = (schema: z.ZodType): null | undefined => {
   const walk = (s: z.ZodType, sawNullable: boolean): null | undefined => {
-    if (s instanceof z.ZodOptional) return undefined;
-    if (s instanceof z.ZodNullable) {
-      return walk(s.unwrap() as z.ZodType, true);
+    const taken = inputSideOf(s);
+    if (taken instanceof z.ZodOptional) return undefined;
+    if (taken instanceof z.ZodNullable) {
+      return walk(taken.unwrap() as z.ZodType, true);
     }
     return sawNullable ? null : undefined;
   };
   return walk(schema, false);
+};
+
+// The schema that judges what the form holds, under the wrappers that hand
+// their input on untouched. A form's values are z.input, so for
+// `z.number().nullable().transform(...)` the question is what the number
+// takes, not what the transform makes of it: read at the pipe, the field
+// looked required, and clearing it wrote an undefined the schema refuses for
+// good. readonly and catch only act on what came out.
+//
+// A preprocess is left as it is, though the walk below looks through one: its
+// function meets the value before any schema does, and one written for text
+// (`(s) => s.trim()`) throws on a blank that the schema behind it would take.
+const inputSideOf = (s: z.ZodType): z.ZodType => {
+  if (s instanceof z.ZodReadonly || s instanceof z.ZodCatch) {
+    return inputSideOf(s.def.innerType as z.ZodType);
+  }
+  return s instanceof z.ZodPipe && !(s.def.in instanceof z.ZodTransform)
+    ? inputSideOf(s.def.in as z.ZodType)
+    : s;
 };
 
 // Whether the schema ACCEPTS its own emptyValue as input — the judgment the
@@ -186,15 +206,18 @@ export const emptyValueForSchema = (schema: z.ZodType): null | undefined => {
 // does NOT: its emptyValue is undefined only as the library-wide fallback,
 // and writing that would trade a visible "" the schema can at least judge
 // for a hole it rejects — which is why text and select bindings keep "" for
-// non-clearable fields. The check is deliberately as shallow as
-// emptyValueForSchema's walk: a wrapper that hides the optionality from
-// emptyValue (readonly, catch, pipe) hides it here too, so the pair can
-// never disagree about whether the emptyValue is legal.
-export const isClearableSchema = (schema: z.ZodType): boolean =>
-  schema instanceof z.ZodOptional ||
-  schema instanceof z.ZodNullable ||
-  schema instanceof z.ZodDefault ||
-  schema instanceof z.ZodPrefault;
+// non-clearable fields. Asked of the same schema emptyValueForSchema's walk
+// starts from (inputSideOf), so the pair can never disagree about whether
+// the emptyValue is legal.
+export const isClearableSchema = (schema: z.ZodType): boolean => {
+  const taken = inputSideOf(schema);
+  return (
+    taken instanceof z.ZodOptional ||
+    taken instanceof z.ZodNullable ||
+    taken instanceof z.ZodDefault ||
+    taken instanceof z.ZodPrefault
+  );
+};
 
 // One unwrap step for the lax structural walk below: wrappers that are
 // transparent to a path (optional/nullable/default/readonly/catch/pipe/...)
@@ -515,12 +538,19 @@ export const fieldSchemaForIntrospection = (
 // and .optional().nullable() both take it). persistForm's gap fill asks
 // this rather than isClearableSchema: a nullable-but-required key does not
 // accept the hole JSON leaves behind, so an absent one must be filled.
-export const schemaAcceptsUndefined = (schema: z.ZodType): boolean =>
-  schema instanceof z.ZodOptional ||
-  schema instanceof z.ZodDefault ||
-  schema instanceof z.ZodPrefault ||
-  (schema instanceof z.ZodNullable &&
-    schemaAcceptsUndefined(schema.unwrap() as z.ZodType));
+// Through a transform like the two above: a cleared `.optional().transform()`
+// holds undefined, which JSON drops, and filling that gap would bring back
+// what the user had cleared.
+export const schemaAcceptsUndefined = (schema: z.ZodType): boolean => {
+  const taken = inputSideOf(schema);
+  return (
+    taken instanceof z.ZodOptional ||
+    taken instanceof z.ZodDefault ||
+    taken instanceof z.ZodPrefault ||
+    (taken instanceof z.ZodNullable &&
+      schemaAcceptsUndefined(taken.unwrap() as z.ZodType))
+  );
+};
 
 // Whether a gap fill may walk the keys of the value at `path`: false only
 // where the schema PROVABLY shapes the keys some other way. A union's keys
