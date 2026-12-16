@@ -25,6 +25,13 @@ import { gzipSync } from "node:zlib";
 // one import from path.ts moved 5 kB of raw source from a shared chunk into
 // index.js and read as growth here while the total was unchanged.
 //
+// The playground's script is measured the same way, for the same reason: the
+// entry plus everything it imports statically is what a first visit
+// downloads. Vite 8.4 (rolldown 1.3) folds most of those chunks into the
+// entry, which took the entry file alone from 116 kB to 158 kB while the
+// first load went from 162 kB in 8 files to 159 kB in 2. A lazy demo tab
+// pulled into the first load still fails here, whichever file it lands in.
+//
 // Re-based on 2026-11-12 for the November review fixes (the async passes
 // release their flags on rejection, full-parse passes prune stale errors,
 // persist fills required gaps and asks the schema about kind changes,
@@ -36,9 +43,9 @@ const BUDGETS = [
   { label: "formstand/devtools", file: "dist/devtools/index.js", budget: 3_600 },
   { label: "formstand/testing", file: "dist/testing/index.js", budget: 900 },
   {
-    label: "playground main chunk",
+    label: "playground first load (JS)",
     glob: { dir: "examples/dist/assets", prefix: "index-", suffix: ".js" },
-    budget: 125_000,
+    budget: 168_000,
   },
   {
     label: "playground main stylesheet",
@@ -60,18 +67,30 @@ const resolveFile = (entry) => {
 
 const gzipBytes = (file) => gzipSync(fs.readFileSync(file)).length;
 
-// The sibling chunks an entry pulls in, by its own import/require/export
-// statements (tsup emits them as `./chunk-<hash>.js` / `.cjs` next to the
-// entry). One level is enough: chunks never import further chunks here, and
-// a nested one would show up in the entry's own list on the next build.
-const chunkImports = (file) => {
+// The sibling files a file pulls in at load, by its own static import,
+// export-from and require statements. A dynamic `import("./x.js")` has a
+// parenthesis where this wants the quote, so lazy chunks stay out. The
+// playground bundle also carries its demos' source as text, whose relative
+// imports match too; none of them names a file that exists beside the bundle.
+const staticImports = (file) => {
   const source = fs.readFileSync(file, "utf8");
   const dir = path.dirname(file);
-  const found = [
-    ...source.matchAll(/(?:from|require\()\s*["'](\.\/chunk-[^"']+)["']/g),
-  ].map(([, chunk]) => path.join(dir, chunk));
-  return [...new Set(found)].filter((chunk) => fs.existsSync(chunk));
+  return [
+    ...source.matchAll(/(?:from|import|require\()\s*["'`](\.\/[^"'`]+)["'`]/g),
+  ]
+    .map(([, sibling]) => path.join(dir, sibling))
+    .filter((sibling) => fs.existsSync(sibling));
 };
+
+// The entry and every file reachable from it, each counted once: shared
+// chunks import each other, in the playground build more than one level deep.
+const loadedFiles = (file, seen = []) =>
+  seen.includes(file)
+    ? seen
+    : staticImports(file).reduce(
+        (files, sibling) => loadedFiles(sibling, files),
+        [...seen, file],
+      );
 
 const kb = (bytes) => `${(bytes / 1024).toFixed(1)} kB`;
 
@@ -80,11 +99,10 @@ const results = BUDGETS.map((entry) => {
   if (file === null || !fs.existsSync(file)) {
     return { ...entry, file, size: null };
   }
-  const chunks = entry.file === undefined ? [] : chunkImports(file);
   return {
     ...entry,
     file,
-    size: [file, ...chunks].reduce((sum, part) => sum + gzipBytes(part), 0),
+    size: loadedFiles(file).reduce((sum, part) => sum + gzipBytes(part), 0),
   };
 });
 

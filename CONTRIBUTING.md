@@ -66,8 +66,8 @@ discriminated unions for variants.
   panel), not in the core.
 - Bundle sizes are budgeted. After `npm run build` and `npm run build` in
   `examples/`, `node scripts/check-bundle-size.mjs` compares the gzip size
-  of the library's three entries and the playground's main chunk and
-  stylesheet against budgets set a few percent above measured. A change
+  of the library's three entries and the playground's first load (script and
+  stylesheet) against budgets set a few percent above measured. A change
   that deliberately grows an artifact raises its budget in that script, in
   the same PR, with the reason in the commit message.
 - Touching docs or a README? Run `npm run docs:build` then
