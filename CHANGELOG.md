@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.26.4 — 2026-12-16
+
+### Fixed
+
+- Clearing a control over a nullable or optional field that has a
+  `.transform()`, `.pipe()`, `.readonly()` or `.catch()` after it writes
+  the blank the schema takes. `z.number().nullable().transform(...)` used
+  to get `undefined`, which the schema refuses, and the string version was
+  left at `""`. `emptyValueForSchema`, `isClearableSchema` and
+  `useField`'s `emptyValue` and `clearable` now read the schema's input
+  side. A field whose pipe refuses the blank further along
+  (`z.string().nullable().pipe(z.string().min(1, "Required"))`) is not
+  clearable, so it keeps its `""` and the author's message. A
+  `z.preprocess` is not looked behind.
+- Restoring a persisted draft no longer brings back the initial value of an
+  `.optional().transform()` field the user had cleared.
+
 ## 0.26.3 — 2026-11-19
 
 ### Fixed
