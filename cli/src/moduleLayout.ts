@@ -1,4 +1,10 @@
-import { camelCase, camelIdent, pascalCase, singularize } from "./casing";
+import {
+  camelCase,
+  camelIdent,
+  pascalCase,
+  pascalIdent,
+  singularize,
+} from "./casing";
 import {
   DEFAULT_VISUAL,
   type EmitFormOptions,
@@ -263,10 +269,16 @@ const buildPlan = (root: ObjectSpec, naming: Naming, budget: number): Plan => {
   // (EmailField / EMailField) would be ONE file there, the second write
   // clobbering the first. identifierSuffix only sees the lowercase keys;
   // the returned name keeps the field's own casing plus the suffix.
-  const used = new Set<string>([`${naming.prefix}Field`.toLowerCase()]);
+  // Since keys keep their non-ASCII letters (see casing's splitWords) the
+  // comparison is also made on the composed form (NFC): a key spelled with
+  // a precomposed letter and one spelled with a base letter plus a
+  // combining mark are two keys but one file name on a file system that
+  // normalizes (APFS, HFS+). For an ASCII name the key is unchanged.
+  const fileKey = (name: string): string => name.normalize("NFC").toLowerCase();
+  const used = new Set<string>([fileKey(`${naming.prefix}Field`)]);
   const claim = (base: string): string => {
-    const name = `${base}${identifierSuffix(base.toLowerCase(), used)}`;
-    used.add(name.toLowerCase());
+    const name = `${base}${identifierSuffix(fileKey(base), used)}`;
+    used.add(fileKey(name));
     return name;
   };
 
@@ -275,7 +287,7 @@ const buildPlan = (root: ObjectSpec, naming: Naming, budget: number): Plan => {
     field: NamedField,
   ): FieldPlan => ({
     segments,
-    componentName: claim(`${pascalCase(segments[segments.length - 1] ?? "")}Field`),
+    componentName: claim(`${pascalIdent(segments[segments.length - 1] ?? "")}Field`),
     spec: field.spec,
     label: field.label,
   });
@@ -294,7 +306,7 @@ const buildPlan = (root: ObjectSpec, naming: Naming, budget: number): Plan => {
           field.spec.kind === "union"),
     )
     .map((field): SectionPlan => {
-      const componentName = claim(`${pascalCase(field.name)}Section`);
+      const componentName = claim(`${pascalIdent(field.name)}Section`);
       return {
         key: field.name,
         componentName,
@@ -2381,8 +2393,9 @@ const adapterFile = (
     (ui === "mantine" && (usage.enum || usage.boolean));
   // The antd adapter's own imports: Typography renders the FieldError line
   // (gated with the error helpers on non-boolean usage, the autocomplete
-  // override included, mirroring antdAdapterSection's needsError), and the
-  // Checkbox adapter types its onChange with antd's own CheckboxChangeEvent.
+  // and textarea overrides included, mirroring antdAdapterSection's
+  // needsError), and the Checkbox adapter types its onChange with antd's
+  // own CheckboxChangeEvent.
   const antdImports =
     ui === "antd"
       ? [
@@ -2586,7 +2599,7 @@ const objectNestedEntries = (
     }>
   >(
     (acc, raw) => {
-      const base = pascalCase(raw.segments[raw.segments.length - 1] ?? "");
+      const base = pascalIdent(raw.segments[raw.segments.length - 1] ?? "");
       const stem = `${base}${identifierSuffix(base, acc.used)}`;
       const path = raw.segments.join(".");
       return {
@@ -2636,7 +2649,7 @@ const arrayNestedEntries = (
       }>
     >(
       (acc, { field, item, layout }) => {
-        const base = `${sectionStem}${pascalCase(field.name)}`;
+        const base = `${sectionStem}${pascalIdent(field.name)}`;
         const stem = `${base}${identifierSuffix(base, acc.used)}`;
         const templateBase = `${templateEscape(sectionKey)}.\${p0}.${templateEscape(field.name)}`;
         return {
@@ -3068,7 +3081,7 @@ const variantRowsFor = (
   const next = `p${holeNames.length - 1}`;
   const scoped = renames ? template.replaceAll("${index}", `\${${next}}`) : template;
   const holes = holeNames.map((hole) => (hole === "index" ? next : hole));
-  const baseStem = pascalCase(
+  const baseStem = pascalIdent(
     `${commentBase.replace(/\$\{[^{}]+\}/g, " ")} ${leaf.name}`
       .split(/[.\s]+/)
       .filter((part) => part.length > 0)
@@ -3532,7 +3545,7 @@ const nestedArrayComponents = (
     const baseStem =
       fieldName === undefined
         ? `${entry.stem}Item`
-        : `${entry.stem}${pascalCase(fieldName)}`;
+        : `${entry.stem}${pascalIdent(fieldName)}`;
     const stem = `${baseStem}${identifierSuffix(baseStem, used)}`;
     used.add(stem);
     const tail = fieldName === undefined ? "" : `.${templateEscape(fieldName)}`;
@@ -3874,7 +3887,7 @@ const nestedArrayComponents = (
   const cellNames =
     table?.cells === "column"
       ? tableFields.map((field) => {
-          const base = `${entry.stem}${pascalCase(field.name)}Cell`;
+          const base = `${entry.stem}${pascalIdent(field.name)}Cell`;
           const name = `${base}${identifierSuffix(base, used)}`;
           used.add(name);
           return name;
@@ -4742,7 +4755,7 @@ const arraySectionFile = (
   const cellNames =
     table?.cells === "column"
       ? tableFields.map((field) => {
-          const base = `${sectionStem}${pascalCase(field.name)}Cell`;
+          const base = `${sectionStem}${pascalIdent(field.name)}Cell`;
           const name = `${base}${identifierSuffix(base, nestedUsed)}`;
           nestedUsed.add(name);
           return name;
@@ -5148,7 +5161,21 @@ const unionSectionFile = (
   const propsType = `${section.componentName}Props`;
   const hookName = `use${section.componentName}`;
   const path = section.key;
-  const discriminantVar = camelIdent(spec.discriminant);
+  // The names this component declares itself (its prop and the section
+  // hook's two flags), the same seed the object and tuple sections start
+  // from. The union section used to start from an empty scope, so a variant
+  // field (or the discriminant) named "valid", "dirty" or "heading" was
+  // declared a second time beside `const { dirty, valid } = useXSection()`.
+  const sectionLocals: readonly string[] = ["heading", "dirty", "valid"];
+  // The same "kind" fallback rowUnionPieces uses: a discriminant with no
+  // letter or digit cases to nothing, and used to emit `const  = useXField(`.
+  const discriminantVar = allocateBindingVar(
+    camelIdent(spec.discriminant).length === 0
+      ? "kind"
+      : camelIdent(spec.discriminant),
+    false,
+    new Set(sectionLocals),
+  ).varName;
   const discriminantPath = `${path}.${spec.discriminant}`;
   // An optional/nullable union gets a CLEARABLE select: it reads the
   // discriminant but writes the whole union through a wrapper over the
@@ -5162,7 +5189,7 @@ const unionSectionFile = (
     clearable === undefined
       ? undefined
       : ((): Readonly<{ unionVar: string; selectVar: string; used: ReadonlySet<string> }> => {
-          const seeded = new Set<string>([discriminantVar]);
+          const seeded = new Set<string>([...sectionLocals, discriminantVar]);
           const base =
             camelIdent(path).length === 0 ? "union" : camelIdent(path);
           const union = allocateBindingVar(base, false, seeded);
@@ -5234,7 +5261,9 @@ const unionSectionFile = (
         };
       },
       {
-        used: clearableVars?.used ?? new Set<string>([discriminantVar]),
+        used:
+          clearableVars?.used ??
+          new Set<string>([...sectionLocals, discriminantVar]),
         seen: new Set<string>(),
         common: [],
         variant: [],

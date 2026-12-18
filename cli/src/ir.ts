@@ -168,5 +168,11 @@ export type FieldSpec =
 
 // "firstName" / "first_name" / "first-name" / "APIKey" → "First Name" etc.
 // (One splitting rule for the whole CLI, see ./casing.)
-export const labelFromName = (name: string): string =>
-  splitWords(name).map(capitalize).join(" ");
+//
+// A name with no letter or digit at all ("!!!", an emoji) has no words; its
+// label is the name itself, because an empty label renders a control with
+// no accessible name (`label={""}`, `<h3>{""}</h3>`).
+export const labelFromName = (name: string): string => {
+  const words = splitWords(name);
+  return words.length === 0 ? name : words.map(capitalize).join(" ");
+};

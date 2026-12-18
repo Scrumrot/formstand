@@ -1,4 +1,11 @@
-import { camelCase, camelIdent, lowerFirst, pascalCase, singularize } from "./casing";
+import {
+  camelCase,
+  camelIdent,
+  declarable,
+  lowerFirst,
+  pascalIdent,
+  singularize,
+} from "./casing";
 import {
   FORMSTAND_PATH_DEPTH,
   NESTING_LIMIT_TODO,
@@ -216,8 +223,11 @@ export const lineCommentText = (value: string): string =>
 export const commentText = (value: string): string =>
   lineCommentText(value).replace(/\*\//g, "*\\/");
 
+// pascalIdent, not pascalCase: a segment with no letter or digit ("!!!")
+// must still contribute a word, or the joined name is a bare suffix at
+// every site that builds on it (`Array`, `Item`, `2Row`).
 export const pascalJoin = (segments: readonly string[]): string =>
-  segments.map(pascalCase).join("");
+  segments.map(pascalIdent).join("");
 
 // pascalJoin already identSafe's each segment, so the joined name needs
 // only the lower-first rule (casing.camelCase would re-split the joined
@@ -1319,7 +1329,17 @@ const unionEntry = (
   baseSegments: number = raw.segments.length,
 ): Readonly<{ entry: UnionEntry; used: ReadonlySet<string> }> => {
   const path = raw.segments.join(".");
-  const discriminantVar = camelJoin([...raw.segments, raw.spec.discriminant]);
+  // Allocated against the seed like every binding below it. The bare
+  // camelJoin used to be taken as is, so two unions whose keys case to one
+  // stem ("a_b" and "aB", each with discriminant "k") both declared
+  // `const aBK`, and a union keyed like a local of the component redeclared
+  // that local. (No reserved-word escape: a join of two or more segments
+  // has an inner capital, which no reserved word has.)
+  const discriminantVar = allocateBindingVar(
+    camelJoin([...raw.segments, raw.spec.discriminant]),
+    false,
+    seed,
+  ).varName;
   // An optional/nullable union gets the clearable-select machinery: a
   // whole-union field hook plus a select wrapper var, both deduped like
   // every other hoisted identifier.
@@ -1333,7 +1353,14 @@ const unionEntry = (
       ? undefined
       : ((): Readonly<{ unionVar: string; selectVar: string; used: ReadonlySet<string> }> => {
           const seeded = new Set([...seed, discriminantVar]);
-          const union = allocateBindingVar(camelJoin(raw.segments), false, seeded);
+          // The whole-union var is the union's own key, cased: the one
+          // hoisted name with no suffix to keep it off a reserved word (an
+          // optional union keyed "default" emitted `const default =`).
+          const union = allocateBindingVar(
+            declarable(camelJoin(raw.segments)),
+            false,
+            seeded,
+          );
           const withUnion = new Set([...seeded, ...union.reserved]);
           const select = allocateBindingVar(
             `${discriminantVar}Select`,
@@ -3303,7 +3330,7 @@ const emitTableRowComponents = (
 
   if (backend.tableCells === "column") {
     const cells = columns.map((column): TableColumn => {
-      const base = `${stem}${pascalCase(column.name)}Cell`;
+      const base = `${stem}${pascalIdent(column.name)}Cell`;
       const name = `${base}${identifierSuffix(base, ctx.used)}`;
       ctx.used.add(name);
       ctx.components.push([
@@ -3714,9 +3741,50 @@ const scaffoldBlocks = (
   };
 };
 
+// The names the single-file component itself declares or reads in its own
+// scope, whatever the schema: the form (a const, or the --form-prop
+// parameter), the module-level initial values and their type, and per
+// scaffold mode the submitting flag with the submit handler's console, or
+// the --live callback prop. Everything allocated in that scope (the union
+// binding vars) and the schema's own local name must stay off them.
+const componentLocals = (scaffold: ScaffoldOptions): readonly string[] => [
+  "form",
+  "initialValues",
+  "FormValues",
+  ...(scaffold.live ? ["onValuesChange"] : ["submitting", "console"]),
+];
+
+// The local name the schema is imported under: its export name, unless that
+// is a name the generated file declares itself. A schema exported as `form`
+// used to emit
+//   import { form } from "./schema";
+//   const form = useForm(form, { initialValues, mode: "onBlur" });
+// which reads the const inside its own initializer (TS7022, TS2448). Such a
+// schema is imported under an alias instead (`form as formSchema`), and
+// every later reference uses the alias. An ordinary export name is not in
+// the set, so its import line is unchanged.
+const localSchemaImport = (
+  schemaImport: SchemaImport,
+  taken: ReadonlySet<string>,
+): Readonly<{ name: string; line: string }> => {
+  if (!taken.has(schemaImport.name)) {
+    return { name: schemaImport.name, line: schemaImportLine(schemaImport) };
+  }
+  const base = `${schemaImport.name}Schema`;
+  const name = `${base}${identifierSuffix(base, taken)}`;
+  return {
+    name,
+    line:
+      schemaImport.kind === "default"
+        ? // A default import's local name is free: no alias clause needed.
+          schemaImportLine({ ...schemaImport, name })
+        : `import { ${schemaImport.name} as ${name} } from ${q(schemaImport.from)};`,
+  };
+};
+
 const emitForm = (
   backend: Backend,
-  { ir, formName, schemaImport, ...rest }: EmitFormOptions,
+  { ir, formName, schemaImport: schemaSource, ...rest }: EmitFormOptions,
 ): string => {
   const scaffold = scaffoldOf(rest);
   const budget = rest.pathDepth ?? FORMSTAND_PATH_DEPTH;
@@ -3740,9 +3808,30 @@ const emitForm = (
       entry.emptyItemName,
     ]),
   );
+  const locals = componentLocals(scaffold);
+  const schemaLocal = localSchemaImport(
+    schemaSource,
+    new Set([
+      ...locals,
+      ...arrayIdents,
+      ...optionsPropNames,
+      formName,
+      `${formName}Props`,
+      ownerHookName(formName),
+    ]),
+  );
+  const schemaImport: SchemaImport = { ...schemaSource, name: schemaLocal.name };
+  // The seed also carries the component's own locals and the schema's local
+  // name: an optional union keyed `form` hoists a whole-union var named
+  // after its key, and used to emit `const form = useField(form, "form")`.
   const unions = collectUnions(
     root,
-    new Set([...arrayIdents, ...optionsPropNames]),
+    new Set([
+      ...arrayIdents,
+      ...optionsPropNames,
+      ...locals,
+      schemaImport.name,
+    ]),
     budget,
   );
   const unionMap: ReadonlyMap<string, UnionEntry> = new Map(
@@ -3786,7 +3875,7 @@ const emitForm = (
     ...(nested.components.length > 0 || scaffold.formProp
       ? [`import type { Form } from "formstand";`]
       : []),
-    schemaImportLine(schemaImport),
+    schemaLocal.line,
     "",
     valuesTypeAndInitials(root, schemaImport.name),
     arrayItemDecls(arrays),
