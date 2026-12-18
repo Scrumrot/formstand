@@ -76,6 +76,64 @@ describe("the blank of a schema behind a wrapper", () => {
     const schema = z.preprocess((s) => (s as string).trim(), z.string().optional());
     expect(blankOf(schema).clearable).toBe(false);
   });
+
+  // Which blank is a different question from whether text may be traded for
+  // one: a control that has no text to keep writes it whatever the answer.
+  const handedOn = (value: unknown): unknown => (value === "" ? null : value);
+
+  it.each([
+    ["nullable", z.preprocess(handedOn, z.number().nullable()), null],
+    ["nullable, then transformed", z.preprocess(handedOn, z.number().nullable().transform((n) => n ?? 0)), null],
+    ["nullable, inside a preprocess inside another", z.preprocess(handedOn, z.preprocess(handedOn, z.number().nullable())), null],
+    ["a preprocess that is itself nullable", z.preprocess(handedOn, z.number()).nullable(), null],
+    ["optional", z.preprocess(handedOn, z.number().optional()), undefined],
+    ["nullable and optional", z.preprocess(handedOn, z.number().nullish()), undefined],
+    ["required", z.preprocess(handedOn, z.number()), undefined],
+  ])("is the one the schema behind a preprocess states: %s", (_, schema, empty) => {
+    expect(emptyValueForSchema(schema)).toBe(empty);
+  });
+
+  it("is one the schema takes, behind a preprocess that hands it on", () => {
+    const nullable = z.preprocess(handedOn, z.number().nullable());
+    const optional = z.preprocess(handedOn, z.number().optional());
+    expect(nullable.safeParse(emptyValueForSchema(nullable)).success).toBe(true);
+    expect(optional.safeParse(emptyValueForSchema(optional)).success).toBe(true);
+    // What it was given before: the fallback, which a nullable schema refuses.
+    expect(nullable.safeParse(undefined).success).toBe(false);
+  });
+
+  it("leaves text behind a preprocess as it is typed, nullable or not", () => {
+    expect(blankOf(z.preprocess(handedOn, z.string().nullable()))).toEqual({
+      empty: null,
+      clearable: false,
+    });
+  });
+});
+
+describe("clearing a control over a preprocessed field", () => {
+  const schema = z.object({
+    qty: z.preprocess((v) => v, z.number().nullable()),
+    note: z.preprocess((v) => (v === "" ? null : v), z.string().nullable()),
+  });
+
+  it("writes the null a number's schema takes, and keeps the text its function was written for", () => {
+    const form = createForm(schema, { initialValues: { qty: 5, note: "hi" } });
+    const { container } = render(
+      <>
+        <NumberField form={form} path="qty" />
+        <TextField form={form} path="note" />
+      </>,
+    );
+    const [qty, note] = [...container.querySelectorAll("input")];
+    fireEvent.change(qty as HTMLInputElement, { target: { value: "" } });
+    fireEvent.change(note as HTMLInputElement, { target: { value: "" } });
+    // The number used to be undefined here, which this schema refuses.
+    expect(form.getState().values).toEqual({ qty: null, note: "" });
+    expect(schema.safeParse(form.getState().values)).toEqual({
+      success: true,
+      data: { qty: null, note: null },
+    });
+  });
 });
 
 describe("clearing a control over a transformed field", () => {

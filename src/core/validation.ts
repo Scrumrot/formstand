@@ -167,9 +167,19 @@ export const prefixErrorKeys = (errors: ErrorMap, path: string): ErrorMap =>
 // library-wide default empty), null when it is nullable but not optional.
 // Lets a cleared input round-trip to a valid blank based on what the schema
 // states rather than guessing from runtime values.
+//
+// Read through a preprocess as well (blankSideOf), which isClearableSchema
+// is not. This answers WHICH blank, for a binding that writes one whatever
+// the answer: a number input that is emptied has no text to keep. Read at
+// the preprocess, `z.preprocess(fn, z.number().nullable())` looked like a
+// bare required field and got the fallback undefined, which a nullable
+// schema refuses unless `fn` happens to turn it into something else; the
+// null its schema states is what `fn` was written to hand on. Whether a
+// text input may trade its "" for a blank at all is the other question,
+// and stays as it was: see inputSideOf.
 export const emptyValueForSchema = (schema: z.ZodType): null | undefined => {
   const walk = (s: z.ZodType, sawNullable: boolean): null | undefined => {
-    const taken = inputSideOf(s);
+    const taken = blankSideOf(s);
     if (taken instanceof z.ZodOptional) return undefined;
     if (taken instanceof z.ZodNullable) {
       return walk(taken.unwrap() as z.ZodType, true);
@@ -196,6 +206,19 @@ const inputSideOf = (s: z.ZodType): z.ZodType => {
   return s instanceof z.ZodPipe && !(s.def.in instanceof z.ZodTransform)
     ? inputSideOf(s.def.in as z.ZodType)
     : s;
+};
+
+// The schema that says which blank a field's is: the input side, and then
+// through a preprocess to the schema behind it. A preprocess's function sees
+// the value first and usually hands a blank on as it is, so what is behind it
+// is the best statement there is of the blank it expects. Either blank is as
+// foreign to a function written for text, so reading through adds no failure
+// that the fallback did not have.
+const blankSideOf = (s: z.ZodType): z.ZodType => {
+  const taken = inputSideOf(s);
+  return taken instanceof z.ZodPipe && taken.def.in instanceof z.ZodTransform
+    ? blankSideOf(taken.def.out as z.ZodType)
+    : taken;
 };
 
 // Whether what comes out of `s` is no longer the blank that went in. Asked
