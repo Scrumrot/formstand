@@ -36,6 +36,10 @@ const NO_FLAGS: Flags = { optional: false, nullable: false };
 type Ctx = Readonly<{
   checker: ts.TypeChecker;
   seen: ReadonlySet<ts.Type>;
+  // Whether a source file belongs to TypeScript's default library
+  // (lib.es*.d.ts, lib.dom.d.ts): the program's own answer, carried as a
+  // function so the walk does not hold the whole program.
+  isLibraryFile: (file: ts.SourceFile) => boolean;
 }>;
 
 const fallback = (flags: Flags, todo: string): FieldSpec => ({
@@ -65,6 +69,53 @@ const isArrayReference = (checker: ts.TypeChecker, type: ts.Type): boolean =>
 const isGlobalFunction = (type: ts.Type): boolean =>
   hasFlag(type, ts.TypeFlags.Object) &&
   type.getSymbol()?.getName() === "Function";
+
+// A class the default library declares: RegExp, Set, Map, Promise, Error,
+// File, URL, the typed arrays, the String/Number wrappers. Only Date and
+// Function were named, so each of these fell to the object branch and was
+// expanded into its members (RegExp became a section of 18 fields,
+// Uint8Array 34), none of which is form data. The test is read off the
+// declaration rather than a list of names, so a class a newer lib adds is
+// covered too. Three conditions, each ruling out a shape that must keep
+// walking:
+//
+// - A class or interface type. Partial, Pick, Omit and Record are declared
+//   in lib.es5.d.ts as well, but they resolve to mapped or anonymous object
+//   types, and Array is handled before the object branch is reached. A
+//   generic instantiation (Set<string>) is a reference whose TARGET carries
+//   the interface flag, hence the unwrap.
+// - Declared in a library file, so a user's own class or interface walks.
+// - Its symbol is also a VALUE. The library spells a class as an interface
+//   paired with `declare var RegExp: RegExpConstructor`, which merges into
+//   one symbol with a value side. An interface with no such pair is an
+//   option bag (Intl.NumberFormatOptions, RequestInit, PositionOptions): a
+//   plain data shape a form can edit, which walked before and still does.
+const isLibraryClass = (ctx: Ctx, type: ts.Type): boolean => {
+  if (!hasFlag(type, ts.TypeFlags.Object)) return false;
+  const objectType = type as ts.ObjectType;
+  const declared =
+    (objectType.objectFlags & ts.ObjectFlags.Reference) !== 0
+      ? (objectType as ts.TypeReference).target
+      : objectType;
+  const symbol = declared.getSymbol();
+  return (
+    (declared.objectFlags & ts.ObjectFlags.ClassOrInterface) !== 0 &&
+    symbol !== undefined &&
+    (symbol.flags & ts.SymbolFlags.Value) !== 0 &&
+    (symbol.getDeclarations() ?? []).some((declaration) =>
+      ctx.isLibraryFile(declaration.getSourceFile()),
+    )
+  );
+};
+
+// A member keyed by a well-known or unique symbol ([Symbol.iterator],
+// [Symbol.toStringTag]). The checker names it "__@iterator@624", where the
+// number is an internal id that differs between TypeScript versions, and
+// that string used to become a schema key: one no parsed value can carry
+// (zod object keys are strings) and no two installs agreed on. Such a
+// member is not form data, so it is dropped rather than degraded.
+const isSymbolNamed = (prop: ts.Symbol): boolean =>
+  prop.getName().startsWith("__@");
 
 const isCallable = (type: ts.Type): boolean =>
   type.getCallSignatures().length > 0 ||
@@ -135,7 +186,7 @@ const objectFields = (
 ): readonly NamedField[] =>
   ctx.checker
     .getPropertiesOfType(type)
-    .filter((prop) => prop.getName() !== exclude)
+    .filter((prop) => prop.getName() !== exclude && !isSymbolNamed(prop))
     .map((prop) =>
       namedField(ctx, prop, ctx.checker.getTypeOfSymbol(prop), depth),
     );
@@ -151,27 +202,30 @@ const intersectionFields = (
   type: ts.IntersectionType,
   depth: number,
 ): readonly NamedField[] =>
-  ctx.checker.getPropertiesOfType(type).map((prop) => {
-    const declared = type.types.flatMap((member) => {
-      const own = ctx.checker.getPropertyOfType(member, prop.getName());
-      return own === undefined ? [] : [ctx.checker.getTypeOfSymbol(own)];
+  ctx.checker
+    .getPropertiesOfType(type)
+    .filter((prop) => !isSymbolNamed(prop))
+    .map((prop) => {
+      const declared = type.types.flatMap((member) => {
+        const own = ctx.checker.getPropertyOfType(member, prop.getName());
+        return own === undefined ? [] : [ctx.checker.getTypeOfSymbol(own)];
+      });
+      const distinct = declared.filter(
+        (candidate, index, all) => all.indexOf(candidate) === index,
+      );
+      const last = declared[declared.length - 1];
+      return distinct.length > 1 && last !== undefined
+        ? namedField(
+            ctx,
+            prop,
+            last,
+            depth,
+            `intersection members disagree on "${prop.getName()}" (${distinct
+              .map((candidate) => typeName(ctx, candidate))
+              .join(", ")}); kept the last one, reconcile the type`,
+          )
+        : namedField(ctx, prop, ctx.checker.getTypeOfSymbol(prop), depth);
     });
-    const distinct = declared.filter(
-      (candidate, index, all) => all.indexOf(candidate) === index,
-    );
-    const last = declared[declared.length - 1];
-    return distinct.length > 1 && last !== undefined
-      ? namedField(
-          ctx,
-          prop,
-          last,
-          depth,
-          `intersection members disagree on "${prop.getName()}" (${distinct
-            .map((candidate) => typeName(ctx, candidate))
-            .join(", ")}); kept the last one, reconcile the type`,
-        )
-      : namedField(ctx, prop, ctx.checker.getTypeOfSymbol(prop), depth);
-  });
 
 // The single string-literal value of a member's property, or undefined
 // when the property is missing, optional, or not a lone literal.
@@ -222,12 +276,30 @@ const discriminatedUnionSpec = (
       `union of object types "${typeName(ctx, type)}" has no shared string-literal discriminant; defaulted to string`,
     );
   }
+  // A union that contains itself (`type Expr = { kind: "bin"; left: Expr;
+  // right: Expr } | { kind: "lit"; n: number }`). The branches were added
+  // to the path's seen-set below but nothing ever consulted it here, so
+  // `left: Expr` entered the union again and only the depth budget stopped
+  // it: 3071 IR nodes and a 687 KB schema for that two-branch type. The
+  // union itself is checked, and so is each member, because `left?: Expr`
+  // is the union PLUS undefined, a different type object whose members are
+  // the same branches.
+  if (ctx.seen.has(type) || members.some((member) => ctx.seen.has(member))) {
+    return fallback(
+      flags,
+      `recursive type "${typeName(ctx, type)}"; defaulted to string`,
+    );
+  }
   // The discriminant binds as a plain (common) field; the branch's OTHER
   // members are the variant fields useVariantField reaches. Each branch
-  // joins the path's seen-set like any object the walk enters.
+  // joins the path's seen-set like any object the walk enters, and so does
+  // the union, for the check above.
   const variants = members.map((member): UnionVariant => {
     const tag = literalTagOf(ctx, member, discriminant) ?? "";
-    const branchCtx: Ctx = { ...ctx, seen: new Set([...ctx.seen, member]) };
+    const branchCtx: Ctx = {
+      ...ctx,
+      seen: new Set([...ctx.seen, type, member]),
+    };
     return {
       tag,
       label: labelFromName(tag),
@@ -305,14 +377,33 @@ const objectSpec = (
       `callable type "${typeName(ctx, type)}" is not supported; defaulted to string`,
     );
   }
+  if (isLibraryClass(ctx, type)) {
+    return fallback(
+      flags,
+      `built-in library type "${typeName(ctx, type)}" is not supported; defaulted to string`,
+    );
+  }
   if (ctx.seen.has(type)) {
     return fallback(
       flags,
       `recursive type "${typeName(ctx, type)}"; defaulted to string`,
     );
   }
-  const props = ctx.checker.getPropertiesOfType(type);
+  // Symbol-named members are not fields (see isSymbolNamed), so they do not
+  // count as named members for the record test below either.
+  const allProps = ctx.checker.getPropertiesOfType(type);
+  const props = allProps.filter((prop) => !isSymbolNamed(prop));
   const indexInfos = ctx.checker.getIndexInfosOfType(type);
+  // Dropping symbol members must not turn a type into an empty section with
+  // no trace: Iterable<string> has one member, [Symbol.iterator], and would
+  // emit z.object({}) as if that were the type. A type whose EVERY member
+  // is symbol-keyed is named instead.
+  if (props.length === 0 && allProps.length > 0 && indexInfos.length === 0) {
+    return fallback(
+      flags,
+      `type "${typeName(ctx, type)}" has only symbol-keyed members, which are not form data; defaulted to string`,
+    );
+  }
   // Record<string, number> and friends have an index signature and no
   // named properties: there is no fixed key to bind a control to, so an
   // empty section (what z.object({}) would become) is a lie about the
@@ -372,12 +463,29 @@ const walkType = (
   // becomes a positional FieldSpec (bound at a static numeric-index path).
   if (checker.isTupleType(type)) {
     const elements = checker.getTypeArguments(type as ts.TypeReference);
+    // A rest element ([string, ...number[]], or a leading [...string[],
+    // number]) is one type argument like any fixed position, so it used to
+    // walk as one: both spellings became z.tuple([z.string(), z.number()])
+    // with no TODO, a schema that refuses the values the type allows. The
+    // target's element flags say which positions are fixed; the rest is
+    // dropped and flagged with the zod walker's text (see fromZod's tuple
+    // case), so the two modes degrade alike. An optional element
+    // ([string, number?]) is a fixed position and stays.
+    const elementFlags = (type as ts.TupleTypeReference).target.elementFlags;
+    const isRest = (index: number): boolean =>
+      ((elementFlags[index] ?? 0) &
+        (ts.ElementFlags.Rest | ts.ElementFlags.Variadic)) !==
+      0;
+    const restTodo = elements.some((_, index) => isRest(index))
+      ? { todo: "tuple rest element is not generated; bind it by hand" }
+      : {};
     return {
       kind: "tuple",
-      elements: elements.map((element) =>
-        walkType(ctx, element, NO_FLAGS, depth - 1),
-      ),
+      elements: elements
+        .filter((_, index) => !isRest(index))
+        .map((element) => walkType(ctx, element, NO_FLAGS, depth - 1)),
       ...flags,
+      ...restTodo,
     };
   }
   if (isArrayReference(checker, type)) {
@@ -484,7 +592,16 @@ export const fromType = (
   }
   const type = checker.getDeclaredTypeOfSymbol(resolved);
   return {
-    ir: walkType({ checker, seen: new Set() }, type, NO_FLAGS, maxDepth),
+    ir: walkType(
+      {
+        checker,
+        seen: new Set(),
+        isLibraryFile: (file) => program.isSourceFileDefaultLibrary(file),
+      },
+      type,
+      NO_FLAGS,
+      maxDepth,
+    ),
     typeName: symbol.getName(),
   };
 };

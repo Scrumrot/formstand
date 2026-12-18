@@ -34,7 +34,10 @@ type ZodDefLike = Readonly<{
   entries?: unknown;
   options?: unknown;
   values?: unknown;
+  // z.pipe: the input side (the field) and the output side (what the value
+  // is parsed INTO, a schema or a bare transform).
   in?: unknown;
+  out?: unknown;
   discriminator?: unknown;
   // z.tuple: the fixed positional element schemas, plus an optional variadic
   // rest schema (which we don't generate).
@@ -357,6 +360,11 @@ const discriminatedUnionFrom = (
   const discriminator = def.discriminator;
   if (typeof discriminator !== "string") return null;
   if (!Array.isArray(def.options)) return null;
+  // z.discriminatedUnion("kind", []) has no branch: "every branch is a
+  // tagged object" held vacuously and it walked to a union with no variant
+  // (a discriminant select with nothing in it). Returning null hands it to
+  // the caller's empty-union TODO.
+  if (def.options.length === 0) return null;
   const variants = def.options.map((option): UnionVariant | null => {
     const optDef = defOf(option);
     if (optDef === null || optDef.type !== "object") return null;
@@ -549,6 +557,17 @@ const walkNode = (
     }
     case "literal": {
       const options = stringValues(def.values);
+      // z.literal([]) constructs and then rejects every value, exactly like
+      // z.enum([]) above. It used to pass the string check vacuously (every
+      // value of an empty list is a string) and walk to an enum with no
+      // option: an empty select, and z.enum([]) in the generated schema,
+      // with no TODO. Named like the empty enum is.
+      if (options !== null && options.length === 0) {
+        return fallback(
+          flags,
+          "empty literal has no option to choose from; defaulted to string",
+        );
+      }
       return options !== null
         ? { kind: "enum", options, ...flags }
         : fallback(flags, "non-string literal; defaulted to string");
@@ -656,6 +675,15 @@ const walkNode = (
       );
       if (discriminated !== null) return discriminated;
       const options = enumFromUnion(def.options);
+      // z.union([]) has no branch, so "every branch is a string literal"
+      // held vacuously and it walked to an enum with no option, the same
+      // silent empty select the empty literal above produced.
+      if (options !== null && options.length === 0) {
+        return fallback(
+          flags,
+          "empty union has no option to choose from; defaulted to string",
+        );
+      }
       return options !== null
         ? { kind: "enum", options, ...flags }
         : fallback(
@@ -663,17 +691,52 @@ const walkNode = (
             "unions other than string literals are not supported; defaulted to string",
           );
     }
-    // Form values are typed as z.input, so a pipe's input side is the field.
-    case "pipe":
-      return walk(def.in, flags, depth, nextSeen);
+    // Form values are typed as z.input, so a pipe's input side is the field,
+    // and only that side is walked. The OUTPUT side still validates when it
+    // is a schema rather than a bare transform (`.pipe(z.string().min(10))`,
+    // z.stringbool(), `.transform(Number).pipe(z.number().min(1))`), and
+    // the walk used to forget it: the spec's sample was built from the
+    // input side alone, the real schema rejected it, and the generated
+    // round trip failed on its own fixture. The output side is recorded as
+    // one unmodeled check named "pipe", so the round trip is skipped with
+    // the path in its comment. A bare transform on the output side
+    // (`.transform(fn)`, `.pipe(z.transform(fn))`) rejects nothing and
+    // stays unmarked, and so does an input side that already degraded to a
+    // TODO (z.preprocess, whose input side is the transform): the degraded
+    // leaf skips the round trip by itself, one warning is enough.
+    case "pipe": {
+      const input = walk(def.in, flags, depth, nextSeen);
+      const validatingOutput =
+        input.todo === undefined &&
+        def.out !== undefined &&
+        defOf(def.out)?.type !== "transform";
+      return validatingOutput
+        ? {
+            ...input,
+            unmodeledChecks: [...(input.unmodeledChecks ?? []), "pipe"].filter(
+              (name, index, all) => all.indexOf(name) === index,
+            ),
+          }
+        : input;
+    }
     // .nonoptional() re-requires a possibly-optional inner schema: the
     // OUTER wrapper wins for z.input, so the inner optional must not
     // re-mark the field (a transparent unwrap here previously emitted
     // optional:true and a checked initialValues annotation that failed to
-    // typecheck against the required input type).
+    // typecheck against the required input type). It cancels only the
+    // optionals INSIDE it: the inner walk starts from optional: false and
+    // the result takes back the flag the wrappers OUTSIDE set. Forcing
+    // optional: false on the result erased those too, so
+    // `.nonoptional().optional()` and `.nonoptional().default(5)` came out
+    // required although the schema accepts them missing.
     case "nonoptional": {
-      const inner = walk(def.innerType, flags, depth, nextSeen);
-      return withWrapperChecks(def, { ...inner, optional: false });
+      const inner = walk(
+        def.innerType,
+        { ...flags, optional: false },
+        depth,
+        nextSeen,
+      );
+      return withWrapperChecks(def, { ...inner, optional: flags.optional });
     }
     default:
       // Wrappers we don't know by name but that carry an inner schema

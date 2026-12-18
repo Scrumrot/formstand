@@ -77,6 +77,33 @@ const boundProps = <K extends string>(
     Partial<Record<K, number>>
   >;
 
+// A length or item-count keyword is a non-negative integer by the JSON
+// Schema vocabulary. Anything else numeric used to ride into the validator
+// as written: `maxLength: -2` emitted z.string().max(-2), a schema no
+// value satisfies, and with --tests the plan built its "too long" sample
+// with "x".repeat(-1) and the whole run died on `Invalid count value: -1`
+// without naming a field.
+const lengthKeyword = (value: unknown): number | undefined => {
+  const n = finiteKeyword(value);
+  return n !== undefined && Number.isInteger(n) && n >= 0 ? n : undefined;
+};
+
+// The first of `keys` whose value is a number lengthKeyword refuses, as
+// "<keyword> <value>" for the caller's TODO. A non-number value is not
+// reported: it reads as "unconstrained", the stance finiteKeyword takes
+// for every bound keyword.
+const refusedLengthKeyword = (
+  schema: JsonRecord,
+  keys: readonly string[],
+): string | undefined =>
+  keys
+    .filter(
+      (key) =>
+        finiteKeyword(schema[key]) !== undefined &&
+        lengthKeyword(schema[key]) === undefined,
+    )
+    .map((key) => `${key} ${String(schema[key])}`)[0];
+
 // minLength/maxLength (strings) and minItems/maxItems (arrays) share one
 // shape, so one reader serves both; the caller names the keyword pair.
 const lengthChecksOf = (
@@ -85,8 +112,8 @@ const lengthChecksOf = (
   maxKey: string,
 ): StringChecks | undefined => {
   const checks: StringChecks = {
-    ...boundProps("minLength", finiteKeyword(schema[minKey])),
-    ...boundProps("maxLength", finiteKeyword(schema[maxKey])),
+    ...boundProps("minLength", lengthKeyword(schema[minKey])),
+    ...boundProps("maxLength", lengthKeyword(schema[maxKey])),
   };
   return Object.keys(checks).length === 0 ? undefined : checks;
 };
@@ -201,7 +228,11 @@ const resolvePointer = (root: unknown, pointer: string): unknown => {
             Object.hasOwn(node, segment)
             ? node[segment]
             : undefined
-          : Array.isArray(node)
+          : // An array is indexed by RFC 6901's canonical form only: "0", or
+            // digits with no leading zero. Number(segment) accepted far
+            // more ("" and " " are 0; "0x1", "1e0" and "01" are 1), so a
+            // pointer that should dangle resolved to an item instead.
+            Array.isArray(node) && /^(0|[1-9][0-9]*)$/.test(segment)
             ? node[Number(segment)]
             : undefined,
       root,
@@ -532,6 +563,34 @@ const mergeableObject = (branch: unknown): JsonRecord | null =>
     ? branch
     : null;
 
+// The same test for an allOf BRANCH, with one more refusal: a branch with
+// no `properties` that carries a value keyword. `Choice: { enum: ["a",
+// "b"] }` with no `type` is how many documents spell an enum, and it used
+// to pass as "a constraint that adds no member", so `{ allOf: [{ $ref:
+// Choice }], nullable: true }` merged into an object with no properties
+// and emitted z.object({}).nullable() without a TODO. Refusing the merge
+// sends a lone such branch down the single-branch path (the branch plus
+// the site's keywords), the road the typed spelling already took. The
+// allOf SITE keeps the plain test: its own keywords are layered on, not
+// merged as members.
+const VALUE_KEYWORDS: readonly string[] = [
+  "enum",
+  "const",
+  "oneOf",
+  "anyOf",
+  "items",
+  "format",
+];
+
+const mergeableBranch = (branch: unknown): JsonRecord | null => {
+  const object = mergeableObject(branch);
+  return object !== null &&
+    object["properties"] === undefined &&
+    VALUE_KEYWORDS.some((keyword) => Object.hasOwn(object, keyword))
+    ? null
+    : object;
+};
+
 // allOf merging: every resolved branch must be mergeable (see above); their
 // properties merge (later branches win a name collision, the
 // composition-order rule) and their required lists union. The OUTER
@@ -545,7 +604,7 @@ const mergedAllOf = (
   branches: readonly unknown[],
   outer: JsonRecord,
 ): JsonRecord | null => {
-  const objects = [...branches, outer].map(mergeableObject);
+  const objects = [...branches.map(mergeableBranch), mergeableObject(outer)];
   if (!objects.every((branch): branch is JsonRecord => branch !== null)) {
     return null;
   }
@@ -595,11 +654,21 @@ const arraySpec = (
   if (items === undefined) {
     return fallback(flags, "array without `items`; defaulted to string");
   }
+  // A negative or fractional row bound never reaches the validator (see
+  // lengthKeyword). The rows are still right, so the array stays an array
+  // and the dropped bound is named on it, the way a tuple keeps its fixed
+  // positions beside a dropped rest.
+  const refused = refusedLengthKeyword(schema, ["minItems", "maxItems"]);
   return {
     kind: "array",
     item: walk(items, NO_FLAGS, ctx, depth - 1),
     ...checksProps(lengthChecksOf(schema, "minItems", "maxItems")),
     ...flags,
+    ...(refused === undefined
+      ? {}
+      : {
+          todo: `${refused} is not a non-negative integer; the bound is not generated`,
+        }),
   };
 };
 
@@ -675,7 +744,7 @@ const walkNode = (
     if (
       resolved.length === 1 &&
       isRecord(sole) &&
-      mergeableObject(sole) === null
+      mergeableBranch(sole) === null
     ) {
       return walk({ ...sole, ...outer }, flags, ctx, depth);
     }
@@ -690,6 +759,24 @@ const walkNode = (
   }
   const branches = schema["oneOf"] ?? schema["anyOf"];
   if (Array.isArray(branches)) {
+    // 3.0's `nullable: true` beside oneOf/anyOf. This branch returns before
+    // the type switch below merges the keyword, so it used to be dropped:
+    // a discriminated union and an enum of consts came out non-nullable
+    // whatever the site said. Every return here carries it.
+    const site: Flags = {
+      ...flags,
+      nullable: flags.nullable || schema["nullable"] === true,
+    };
+    // "Every branch is a string const" (and "every branch is tagged") hold
+    // for no branches at all, so an empty list walked to an enum with no
+    // option, emitted as z.enum([]), or to a union with no variant. Named
+    // like the empty `enum` list is (see enumSpec).
+    if (branches.length === 0) {
+      return fallback(
+        site,
+        "empty oneOf/anyOf has no branch to choose from; defaulted to string",
+      );
+    }
     const resolved = resolvedBranches(branches, ctx);
     // oneOf [X, {type: "null"}] is 3.1's other nullable spelling.
     const nonNull = resolved.filter(
@@ -698,18 +785,18 @@ const walkNode = (
     if (nonNull.length === 1 && nonNull.length < resolved.length) {
       return walk(
         nonNull[0],
-        { ...flags, nullable: true },
+        { ...site, nullable: true },
         ctx,
         depth,
       );
     }
     const options = enumFromBranches(resolved);
-    if (options !== null) return { kind: "enum", options, ...flags };
+    if (options !== null) return { kind: "enum", options, ...site };
     const union = unionFromBranches(
       schema,
       branches,
       resolved,
-      flags,
+      site,
       ctx,
       depth,
     );
@@ -721,12 +808,12 @@ const walkNode = (
       // single-value enum, or a discriminator.mapping entry).
       case "untagged-branch":
         return fallback(
-          flags,
+          site,
           `oneOf branch ${union.branch} has no usable "${union.propertyName}" tag (expected a const, a single-value enum, or a discriminator.mapping entry); defaulted to string`,
         );
       case "no-discriminator":
         return fallback(
-          flags,
+          site,
           "oneOf/anyOf without a discriminator or string consts is not supported; defaulted to string",
         );
     }
@@ -786,6 +873,17 @@ const walkNode = (
         compiled !== undefined && typeof pattern === "string"
           ? { regex: pattern }
           : {};
+      // A length bound the vocabulary does not allow (negative, fractional)
+      // takes the same road as a pattern RegExp refuses: the contract
+      // cannot be carried, so the field says so instead of shipping with
+      // the bound silently dropped or, as before, emitted as written.
+      const refused = refusedLengthKeyword(schema, ["minLength", "maxLength"]);
+      if (refused !== undefined) {
+        return fallback(
+          withNull,
+          `${refused} is not a non-negative integer; defaulted to string`,
+        );
+      }
       const lengths = lengthChecksOf(schema, "minLength", "maxLength");
       const checks: StringChecks = { ...lengths, ...regex };
       const unmodeled = unmodeledProps([
