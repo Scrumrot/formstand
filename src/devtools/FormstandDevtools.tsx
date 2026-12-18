@@ -69,7 +69,11 @@ const jsonReplacer = (_key: string, value: unknown): unknown =>
 
 const preview = (value: unknown): string => {
   if (value === undefined) return "undefined";
-  if (value instanceof Date) return value.toISOString();
+  // toISOString throws on an invalid Date, which took the panel and the
+  // tree around it down at the moment that field was being debugged.
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
+  }
   if (typeof value === "bigint") return `${String(value)}n`;
   if (typeof value === "number" && !Number.isFinite(value)) {
     return String(value);
@@ -103,6 +107,11 @@ const useDevtoolsState = <TSchema extends z.ZodType, D extends PathDepth>(
 ) =>
   useFormSelectorShallow(form, (state) => ({
     values: state.values,
+    // Read for the render it causes: the dirty flags and the diff compare
+    // against it, and adoptValues(form.getState().values) replaces it while
+    // leaving every other slice here as it was, so the panel went on
+    // showing "dirty" and the old diff until some later write.
+    initialValues: state.initialValues,
     errors: state.errors,
     schemaErrors: state.schemaErrors,
     serverErrors: state.serverErrors,

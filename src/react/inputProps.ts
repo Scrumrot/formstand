@@ -227,17 +227,22 @@ export const dateInputProps = <T extends Date | null | undefined>(
     // carried a time (an initial `new Date()`) must stay a no-op — otherwise
     // the new local-midnight Date differs from the timestamped original and
     // the field reads spuriously dirty. Changing the day keeps that time.
+    //
+    // The time is set ON the parsed date, not passed with its parts to the
+    // Date constructor: the constructor reads a year under 100 as 19xx, the
+    // offset parseDateText has just corrected, so "0050-06-15" over a held
+    // date was stored as 1950, and so was each two-digit year a browser
+    // reports on the way to a typed four-digit one.
     const current = field.value;
     const next =
       current instanceof Date && !Number.isNaN(current.getTime())
         ? new Date(
-            parsed.value.getFullYear(),
-            parsed.value.getMonth(),
-            parsed.value.getDate(),
-            current.getHours(),
-            current.getMinutes(),
-            current.getSeconds(),
-            current.getMilliseconds(),
+            new Date(parsed.value.getTime()).setHours(
+              current.getHours(),
+              current.getMinutes(),
+              current.getSeconds(),
+              current.getMilliseconds(),
+            ),
           )
         : parsed.value;
     field.setValue(next as T);

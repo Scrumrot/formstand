@@ -1,12 +1,12 @@
+import { isPlainObject } from "../core/equality";
+
 // Walking a values object into the list of paths the panel shows.
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" &&
-  value !== null &&
-  !Array.isArray(value) &&
-  // A Date is a leaf, not a container to recurse into: its own keys are
-  // methods, and useField binds the Date itself.
-  !(value instanceof Date);
+// Only a plain object is a container to recurse into, by the core's own
+// test (the prototype, not a list of exceptions). A Date is a leaf: useField
+// binds the Date itself. So is a typed array or a class instance, which a
+// test for "not an array, not a Date" walked key by key: ten thousand rows
+// for a ten-kilobyte Uint8Array.
 
 // The addressable leaf paths of a values object, in declaration order.
 // Arrays contribute one path per ROW rather than one for the array, because
@@ -15,20 +15,32 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 //
 // An empty object or array is itself a leaf here. It has no children to
 // describe, and dropping it would hide a field that exists in the schema.
-export const leafPaths = (value: unknown, base = ""): readonly string[] => {
+export const leafPaths = (value: unknown, base = ""): readonly string[] =>
+  walkLeaves(value, base, []);
+
+// `ancestors` are the containers on the way down to `value`. A value that
+// holds itself (a z.any() slot with a parent pointer) is a leaf where it
+// comes round again; without the check the walk ran out of stack.
+const walkLeaves = (
+  value: unknown,
+  base: string,
+  ancestors: readonly unknown[],
+): readonly string[] => {
   const join = (key: string | number): string =>
     base === "" ? String(key) : `${base}.${String(key)}`;
 
+  if (ancestors.includes(value)) return [base];
+  const within = [...ancestors, value];
   if (Array.isArray(value)) {
     return value.length === 0
       ? [base]
-      : value.flatMap((item, index) => leafPaths(item, join(index)));
+      : value.flatMap((item, index) => walkLeaves(item, join(index), within));
   }
   if (isPlainObject(value)) {
     const keys = Object.keys(value);
     return keys.length === 0
       ? [base]
-      : keys.flatMap((key) => leafPaths(value[key], join(key)));
+      : keys.flatMap((key) => walkLeaves(value[key], join(key), within));
   }
   return [base];
 };

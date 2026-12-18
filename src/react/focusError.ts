@@ -17,9 +17,14 @@ const namedControls = (scope: ParentNode): readonly HTMLElement[] => [
 // can't take focus — without the filter, a leading <input type="hidden"
 // name="csrf"> would swallow focusFirstError's root fallback, and a name
 // match inside a not-yet-opened dialog would shadow the visible one.
+//
+// The `hidden` and `inert` attributes, on the control or anything around
+// it, do the same as type="hidden": a widget that keeps its named control
+// in the DOM under `hidden` claimed the path, could not be focused, and
+// kept the visible id={path} control from ever being tried.
 const isFocusCandidate = (el: HTMLElement): boolean =>
   !el.matches(':disabled, [type="hidden"]') &&
-  el.closest("dialog:not([open])") === null;
+  el.closest("dialog:not([open]), [hidden], [inert]") === null;
 
 // Does `el` actually hold focus? Ask the element's OWN root (document or
 // shadow root): document.activeElement retargets to the shadow HOST for a
@@ -83,7 +88,12 @@ const idMatches = (
 ): readonly HTMLElement[] =>
   path === ""
     ? []
-    : [...scope.querySelectorAll<HTMLElement>(`[id=${cssQuoted(path)}]`)];
+    : // An id can sit on an element with no focus() at all (one in a
+      // foreign namespace is a bare Element; the type argument here is a
+      // cast, not a check), and calling it threw out of a submit handler.
+      [...scope.querySelectorAll<HTMLElement>(`[id=${cssQuoted(path)}]`)].filter(
+        (el) => typeof el.focus === "function",
+      );
 
 // Document order for a merged candidate list (name matches + id fallbacks
 // come from separate queries, but "first error" means first in the DOM).

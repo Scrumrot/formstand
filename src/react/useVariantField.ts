@@ -217,9 +217,11 @@ export function useVariantField(
   // Structural string-path bind: the joined path is exactly what a variant
   // field lives at; only its TYPE was unreachable through FieldPath, so the
   // runtime is ordinary useField.
+  // A union at the root has no prefix. The bare template made ".code" of
+  // it, which read undefined and wrote the value under a "" key.
   return useField(
     form as FieldFormApi & { readonly schema?: undefined },
-    `${unionPath}.${field}`,
+    unionPath === "" ? field : `${unionPath}.${field}`,
     options,
   );
 }

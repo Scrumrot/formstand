@@ -101,8 +101,9 @@ export function useVariantFieldArray(
   // Structural string-path bind: the joined path is exactly where the
   // variant's array lives; only its TYPE was unreachable through
   // ArrayFieldPath, so the runtime is ordinary useFieldArray.
+  // A union at the root has no prefix, as in useVariantField.
   return useFieldArray(
     form as FieldArrayFormApi & { readonly schema?: undefined },
-    `${unionPath}.${field}`,
+    unionPath === "" ? field : `${unionPath}.${field}`,
   );
 }

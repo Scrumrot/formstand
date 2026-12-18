@@ -387,9 +387,12 @@ const reseatDescendants = (
   // ids (new array reference, same rows) and must not pay for the scan.
   const moves = prev.ids.map((id) => newIndexById.get(id));
   if (moves.every((to, from) => to === from)) return;
-  const prefix = `${path}.`;
-  const descendants = [...forStore.byPath.keys()].filter((key) =>
-    key.startsWith(prefix),
+  // An array at the root has no prefix: its rows are "0", "1". The bare
+  // template made that ".", which no key starts with, so nested ids under a
+  // root array stayed at their old indices when the rows moved.
+  const prefix = path === "" ? "" : `${path}.`;
+  const descendants = [...forStore.byPath.keys()].filter(
+    (key) => key !== path && key.startsWith(prefix),
   );
   const relocations = descendants.flatMap((key) => {
     const rest = key.slice(prefix.length);
@@ -577,44 +580,63 @@ export function useFieldArray<TItem = unknown>(
     }
   }, [form, path, validateNow]);
 
+  // An op the core skips (an index out of range: remove(0) on an empty
+  // array, a "move up" on the first row) changes nothing, and revalidating
+  // after it put up the array's own error, a .min(1) say, for a click that
+  // did nothing. The core's ops return nothing, so the values reference is
+  // what says whether one happened.
+  const revalidateIfChanged = useCallback(
+    (op: () => void): void => {
+      const before = form.store.getState().values;
+      op();
+      if (form.store.getState().values !== before) revalidate();
+    },
+    [form, revalidate],
+  );
+
   const push = useCallback(
     (item: TItem) => {
-      form.arrayPush(path, item);
-      revalidate();
+      revalidateIfChanged(() => {
+        form.arrayPush(path, item);
+      });
     },
-    [form, path, revalidate],
+    [form, path, revalidateIfChanged],
   );
 
   const remove = useCallback(
     (index: number) => {
-      form.arrayRemove(path, index);
-      revalidate();
+      revalidateIfChanged(() => {
+        form.arrayRemove(path, index);
+      });
     },
-    [form, path, revalidate],
+    [form, path, revalidateIfChanged],
   );
 
   const insert = useCallback(
     (index: number, item: TItem) => {
-      form.arrayInsert(path, index, item);
-      revalidate();
+      revalidateIfChanged(() => {
+        form.arrayInsert(path, index, item);
+      });
     },
-    [form, path, revalidate],
+    [form, path, revalidateIfChanged],
   );
 
   const move = useCallback(
     (from: number, to: number) => {
-      form.arrayMove(path, from, to);
-      revalidate();
+      revalidateIfChanged(() => {
+        form.arrayMove(path, from, to);
+      });
     },
-    [form, path, revalidate],
+    [form, path, revalidateIfChanged],
   );
 
   const swap = useCallback(
     (a: number, b: number) => {
-      form.arraySwap(path, a, b);
-      revalidate();
+      revalidateIfChanged(() => {
+        form.arraySwap(path, a, b);
+      });
     },
-    [form, path, revalidate],
+    [form, path, revalidateIfChanged],
   );
 
   const fields = useMemo<readonly FieldArrayEntry<TItem>[]>(
@@ -693,7 +715,9 @@ export function useFieldArray<TItem = unknown>(
         );
         return;
       }
-      form.setValue?.(`${path}.${String(index)}`, item);
+      // A row of an array at the root is "0", not ".0": the bare template
+      // wrote a path setAtPath refuses, and the update was dropped.
+      form.setValue?.(path === "" ? String(index) : `${path}.${String(index)}`, item);
       revalidate();
     },
     [form, path, revalidate],
