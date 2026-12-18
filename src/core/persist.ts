@@ -144,9 +144,19 @@ const conflictPath = (
   if (draftKind === "object") {
     const d = draft as Record<string, unknown>;
     const r = reference as Record<string, unknown>;
+    // The reference's OWN keys only: a draft key named "constructor" or
+    // "toString" that the initial values leave out read Object.prototype's
+    // function there, a kind no draft value has, and the whole draft was
+    // thrown away as a shape conflict.
     return Object.keys(d).reduce<string | null>(
       (found, key) =>
-        found ?? conflictPath(d[key], r[key], joinPath(path, key), flexibleAt),
+        found ??
+        conflictPath(
+          d[key],
+          Object.hasOwn(r, key) ? r[key] : undefined,
+          joinPath(path, key),
+          flexibleAt,
+        ),
       null,
     );
   }

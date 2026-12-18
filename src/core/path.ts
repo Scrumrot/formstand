@@ -139,6 +139,15 @@ export const hasOwnSlot = (obj: unknown, path: string): boolean =>
     { ok: true, current: obj },
   ).ok;
 
+// What a refused write hands back, at every level up to setAtPath, which
+// answers with the object it was given. The refusal used to travel as "the
+// same slot back", and through a container that was not there yet that slot
+// is undefined, which is also a value a caller may write: the levels above
+// could not tell the two apart and built the missing spine anyway, holding
+// undefined where the refused value would have gone, right after warning
+// "value left unchanged".
+const REFUSED: unique symbol = Symbol("formstand.refusedWrite");
+
 const writeIntoArray = (
   arr: readonly unknown[],
   index: number,
@@ -146,14 +155,15 @@ const writeIntoArray = (
   value: unknown,
   kindAt: ContainerKindAt | undefined,
   prefix: readonly PathSegment[],
-): readonly unknown[] => {
+): readonly unknown[] | typeof REFUSED => {
   const length = Math.max(arr.length, index + 1);
   const child = writeSegments(arr[index], rest, value, kindAt, [
     ...prefix,
     index,
   ]);
-  // A refused write deeper down hands the same slot back; the array is
-  // then unchanged too, so callers see the same reference (see setValue).
+  if (child === REFUSED) return REFUSED;
+  // A write of the value the slot already holds changes nothing; the array
+  // is then unchanged too, so callers see the same reference (see setValue).
   if (index < arr.length && child === arr[index]) return arr;
   return Array.from({ length }, (_, i) => (i === index ? child : arr[i]));
 };
@@ -183,9 +193,9 @@ const writeSegments = (
       console.warn(
         `[formstand] cannot write string key "${head}" into an array; value left unchanged.`,
       );
-      return obj;
+      return REFUSED;
     }
-    if (refusesHugeIndex(head)) return obj;
+    if (refusesHugeIndex(head)) return REFUSED;
     return writeIntoArray(obj, head, rest, value, kindAt, prefix);
   }
 
@@ -201,20 +211,27 @@ const writeSegments = (
       console.warn(
         `[formstand] cannot write key "${String(head)}" through a non-plain object (Date/Map/Set/class instance); value left unchanged.`,
       );
-      return obj;
+      return REFUSED;
     }
     const key = String(head);
-    const child = writeSegments(obj[key], rest, value, kindAt, [
+    // Own keys only, as in readSegment: "__proto__" on an object with no
+    // such key of its own read Object.prototype, which is a plain object, so
+    // the write went into a copy of IT where the next segment asked for an
+    // array.
+    const owned = Object.hasOwn(obj, key);
+    const current = owned ? obj[key] : undefined;
+    const child = writeSegments(current, rest, value, kindAt, [
       ...prefix,
       key,
     ]);
-    // Same reference back from a refused write below: keep this object
-    // too, so a refused write rebuilds no spine (watchers used to fire,
-    // the op log was cleared and spine server verdicts released although
-    // "value left unchanged" had just been warned). An undefined written
-    // over an ABSENT key is a real change (it creates the key), so the
-    // own-key check keeps that write.
-    if (child === obj[key] && Object.hasOwn(obj, key)) return obj;
+    // A refused write below rebuilds no spine (watchers used to fire, the
+    // op log was cleared and spine server verdicts released although
+    // "value left unchanged" had just been warned).
+    if (child === REFUSED) return REFUSED;
+    // The value the key already holds: keep this object too. An undefined
+    // written over an ABSENT key is a real change (it creates the key), so
+    // the own-key check keeps that write.
+    if (owned && child === current) return obj;
     return { ...obj, [key]: child };
   }
 
@@ -230,13 +247,14 @@ const writeSegments = (
       console.warn(
         `[formstand] cannot write string key "${head}" into an array; value left unchanged.`,
       );
-      return obj;
+      return REFUSED;
     }
-    if (refusesHugeIndex(head)) return obj;
+    if (refusesHugeIndex(head)) return REFUSED;
     return writeIntoArray([], head, rest, value, kindAt, prefix);
   }
   const key = String(head);
-  return { [key]: writeSegments(undefined, rest, value, kindAt, [...prefix, key]) };
+  const child = writeSegments(undefined, rest, value, kindAt, [...prefix, key]);
+  return child === REFUSED ? REFUSED : { [key]: child };
 };
 
 // `containerKindAt` is optional so the bare utility keeps its segment-type
@@ -246,4 +264,7 @@ export const setAtPath = <T>(
   path: string,
   value: unknown,
   containerKindAt?: ContainerKindAt,
-): T => writeSegments(obj, parsePath(path), value, containerKindAt, []) as T;
+): T => {
+  const written = writeSegments(obj, parsePath(path), value, containerKindAt, []);
+  return (written === REFUSED ? obj : written) as T;
+};

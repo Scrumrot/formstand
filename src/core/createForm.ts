@@ -433,10 +433,15 @@ const dirtyPathsOf = (
     // boundaries below, never per ancestor level — otherwise every node is
     // re-deep-compared once per level above it (O(n × depth) for diff()).
     const keys = new Set([...Object.keys(values), ...Object.keys(initial)]);
+    // Own keys only: the side that lacks "__proto__" read Object.prototype
+    // for it, a plain object with no keys, so a `{}` written under that key
+    // compared equal and the change was reported at the root instead.
+    const own = (holder: Record<string, unknown>, k: string): unknown =>
+      Object.hasOwn(holder, k) ? holder[k] : undefined;
     const childPaths = [...keys].flatMap((k) =>
       dirtyPathsOf(
-        values[k],
-        initial[k],
+        own(values, k),
+        own(initial, k),
         prefix === "" ? k : `${prefix}.${k}`,
       ),
     );

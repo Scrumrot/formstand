@@ -24,7 +24,13 @@ export const valuesEqual = (a: unknown, b: unknown): boolean => {
     return ta === tb || (Number.isNaN(ta) && Number.isNaN(tb));
   }
   if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((v, i) => valuesEqual(v, b[i]));
+    // findIndex and not every: every skips a hole, so `new Array(3)` equalled
+    // any array of three, and only when it stood on the left. A hole reads
+    // as the undefined it reads as everywhere else.
+    return (
+      a.length === b.length &&
+      a.findIndex((v, i) => !valuesEqual(v, b[i])) === -1
+    );
   }
   if (isPlainObject(a) && isPlainObject(b)) {
     const aKeys = Object.keys(a);

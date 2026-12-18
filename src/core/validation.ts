@@ -177,9 +177,15 @@ export const prefixErrorKeys = (errors: ErrorMap, path: string): ErrorMap =>
 // null its schema states is what `fn` was written to hand on. Whether a
 // text input may trade its "" for a blank at all is the other question,
 // and stays as it was: see inputSideOf.
+//
+// Only while nothing in front of the preprocess has answered, though. In
+// `z.preprocess(fn, z.string().optional()).nullable()` the nullable takes
+// null without running `fn`, which is certain; reading on through gave the
+// optional's undefined, which goes to `fn` first (0.26.5 did this, and a
+// `(s) => s.trim()` threw on what used to be a valid clear).
 export const emptyValueForSchema = (schema: z.ZodType): null | undefined => {
   const walk = (s: z.ZodType, sawNullable: boolean): null | undefined => {
-    const taken = blankSideOf(s);
+    const taken = sawNullable ? inputSideOf(s) : blankSideOf(s);
     if (taken instanceof z.ZodOptional) return undefined;
     if (taken instanceof z.ZodNullable) {
       return walk(taken.unwrap() as z.ZodType, true);
@@ -278,15 +284,37 @@ const blankGetsThrough = (
 // for a hole it rejects — which is why text and select bindings keep "" for
 // non-clearable fields. A pipe is followed to its far side
 // (blankGetsThrough), so one that refuses the blank there is not clearable.
+//
+// The blank asked about is the one emptyValueForSchema states, null or
+// undefined, and not "some blank": `.nullable().pipe(z.string().optional())`
+// takes a blank on both sides and still refuses the null that clearing
+// writes, since its far side only takes undefined.
 export const isClearableSchema = (schema: z.ZodType): boolean =>
-  blankGetsThrough(
-    schema,
-    (taken) =>
-      taken instanceof z.ZodOptional ||
-      taken instanceof z.ZodNullable ||
-      taken instanceof z.ZodDefault ||
-      taken instanceof z.ZodPrefault,
+  acceptsBlank(schema, emptyValueForSchema(schema));
+
+// Does the schema accept this blank as input, all the way along.
+const acceptsBlank = (schema: z.ZodType, blank: null | undefined): boolean =>
+  blankGetsThrough(schema, (taken) =>
+    blank === null ? takesNull(taken) : takesUndefined(taken),
   );
+
+// optional, defaulted or prefaulted, looked for through a nullable wrapper
+// (.nullable().optional() and .optional().nullable() both take undefined).
+const takesUndefined = (taken: z.ZodType): boolean =>
+  taken instanceof z.ZodOptional ||
+  taken instanceof z.ZodDefault ||
+  taken instanceof z.ZodPrefault ||
+  (taken instanceof z.ZodNullable &&
+    acceptsBlank(taken.unwrap() as z.ZodType, undefined));
+
+// nullable, looked for through the wrappers that only act on undefined: an
+// optional or a default around a nullable hands a null on to it.
+const takesNull = (taken: z.ZodType): boolean =>
+  taken instanceof z.ZodNullable ||
+  (taken instanceof z.ZodOptional &&
+    acceptsBlank(taken.unwrap() as z.ZodType, null)) ||
+  ((taken instanceof z.ZodDefault || taken instanceof z.ZodPrefault) &&
+    acceptsBlank(taken.def.innerType as z.ZodType, null));
 
 // One unwrap step for the lax structural walk below: wrappers that are
 // transparent to a path (optional/nullable/default/readonly/catch/pipe/...)
@@ -538,9 +566,14 @@ export const fieldSchemaForIntrospection = (
   ): z.ZodType | null => {
     const inner = unwrapForWalk(s);
     if (inner !== null) return childOf(inner, segment, holder);
-    if (s instanceof z.ZodObject && typeof segment === "string") {
+    // An object's keys are strings whatever they spell: parsePath reads
+    // "2025" as a number, and looking only a string segment up here made a
+    // digit key no key at all (no emptyValue, no clearable, and below in
+    // containerKindAt an array created where the schema states a record).
+    if (s instanceof z.ZodObject) {
       const shape: Readonly<Record<string, z.ZodType | undefined>> = s.shape;
-      return Object.hasOwn(shape, segment) ? (shape[segment] ?? null) : null;
+      const key = String(segment);
+      return Object.hasOwn(shape, key) ? (shape[key] ?? null) : null;
     }
     if (s instanceof z.ZodArray && typeof segment === "number") {
       return s.element as z.ZodType;
@@ -612,15 +645,7 @@ export const fieldSchemaForIntrospection = (
 // what the user had cleared. An `.optional().pipe()` whose far side refuses
 // undefined is a required field, and is filled like one.
 export const schemaAcceptsUndefined = (schema: z.ZodType): boolean =>
-  blankGetsThrough(
-    schema,
-    (taken) =>
-      taken instanceof z.ZodOptional ||
-      taken instanceof z.ZodDefault ||
-      taken instanceof z.ZodPrefault ||
-      (taken instanceof z.ZodNullable &&
-        schemaAcceptsUndefined(taken.unwrap() as z.ZodType)),
-  );
+  acceptsBlank(schema, undefined);
 
 // Whether a gap fill may walk the keys of the value at `path`: false only
 // where the schema PROVABLY shapes the keys some other way. A union's keys
@@ -684,9 +709,11 @@ export const containerKindAt =
     };
     const step = (s: z.ZodType, segment: PathSegment): z.ZodType | null => {
       const inner = unwrapAll(s);
-      if (inner instanceof z.ZodObject && typeof segment === "string") {
+      // A digit key is a key: see fieldSchemaForIntrospection.
+      if (inner instanceof z.ZodObject) {
         const shape: Readonly<Record<string, z.ZodType | undefined>> = inner.shape;
-        return Object.hasOwn(shape, segment) ? (shape[segment] ?? null) : null;
+        const key = String(segment);
+        return Object.hasOwn(shape, key) ? (shape[key] ?? null) : null;
       }
       if (inner instanceof z.ZodArray && typeof segment === "number") {
         return inner.element as z.ZodType;
