@@ -1183,6 +1183,11 @@ type UnionFieldBinding = Readonly<{
   label: string;
   spec: FieldSpec;
   varName: string;
+  // Which hook declares it and the cast after the call (see
+  // UnionBindingRequest).
+  hook: "field" | "variant";
+  pin: string;
+  note: string | undefined;
 }>;
 
 export type UnionEntry = Readonly<{
@@ -1191,11 +1196,17 @@ export type UnionEntry = Readonly<{
   discriminantPath: string; // "payment.method"
   discriminantVar: string; // "paymentMethod"
   tags: readonly string[];
-  // Scalar fields present in every variant → useField on `path.name` (deduped).
+  // Scalar fields present in every variant → useField on `path.name` (deduped),
+  // rendered once above the variant blocks.
   commonBindings: readonly UnionFieldBinding[];
-  // Scalar variant-ONLY fields → useVariantField, one binding each (deduped).
+  // Everything rendered INSIDE a variant block, one binding each (deduped):
+  // the variant-ONLY fields (useVariantField), plus a key every variant
+  // declares with a different kind of value (useField, see
+  // unionBindingRequests).
   bindings: readonly UnionFieldBinding[];
-  bindingByName: ReadonlyMap<string, UnionFieldBinding>;
+  // Keyed by unionBindingKey(name, spec), the lookup a variant block makes
+  // for each of its leaves.
+  bindingByKey: ReadonlyMap<string, UnionFieldBinding>;
   // Names bound as common (skipped inside the per-variant blocks).
   commonBindingNames: ReadonlySet<string>;
   variants: readonly UnionSpec["variants"][number][];
@@ -1312,6 +1323,194 @@ export const variantLeavesOf = (
     : walk(field.spec, field.name, field.label, baseSegments + 1);
 };
 
+// The value family a scalar leaf's control binds, which is what its prop
+// builder constrains the field hook's value to: text builders (and every
+// select, pinned to string) take a string, the number, checkbox and date
+// builders their own type. A degraded stand-in is a text control whatever
+// it stood in for.
+export type BindingFamily = "text" | "number" | "boolean" | "date";
+
+export const bindingFamily = (spec: FieldSpec): BindingFamily => {
+  if (spec.todo !== undefined) return "text";
+  switch (spec.kind) {
+    case "number":
+      return "number";
+    case "boolean":
+      return "boolean";
+    case "date":
+      return "date";
+    // Strings and enums. Containers never bind as one leaf, so they never
+    // reach this function: a deliberate-subset default, the three families
+    // with a builder of their own are the cases.
+    default:
+      return "text";
+  }
+};
+
+const FAMILY_VALUE_TYPE: Readonly<Record<BindingFamily, string>> = {
+  text: "string",
+  number: "number",
+  boolean: "boolean",
+  date: "Date",
+};
+
+// The start of every pin cast: what the module layout's import pass looks
+// for, whichever family the cast names.
+export const PIN_PREFIX = " as unknown as UseFieldReturn<";
+
+// The cast that pins a hoisted binding to its control's value type.
+export const familyPin = (family: BindingFamily): string =>
+  `${PIN_PREFIX}${FAMILY_VALUE_TYPE[family]} | null | undefined>`;
+
+const FAMILY_WORD: Readonly<Record<BindingFamily, string>> = {
+  text: "Text",
+  number: "Number",
+  boolean: "Boolean",
+  date: "Date",
+};
+
+// One hook a union's controls need, planned once for every emitter (the
+// single-file component, the module layout's union section and its row
+// unions), so they cannot disagree on what binds, how often, or under
+// which type.
+export type UnionBindingRequest = Readonly<{
+  name: string; // "cardNumber", or dotted: "size.w", "span.0"
+  label: string;
+  // The first declared spec of this (name, family), and every variant's
+  // spec for it (the module layout imports for each one it renders).
+  spec: FieldSpec;
+  specs: readonly FieldSpec[];
+  // "field": a key every variant declares, bound with the plain field hook
+  // on `path.name` (the variant hook rejects a common key). "variant": a
+  // variant-only leaf, bound with the variant hook.
+  hook: "field" | "variant";
+  // Rendered once, above the variant blocks: a common key that is the same
+  // kind of value in every variant. Everything else renders inside the
+  // blocks of the variants that declare it.
+  shared: boolean;
+  // The cast after the hook call, or "". Set for a degraded leaf and for a
+  // name the variants declare with different kinds of value.
+  pin: string;
+  // Appended to the variable's base name, "" for an ordinary binding and
+  // the family word ("Text", "Number") where one name needs several.
+  varSuffix: string;
+  // The line comment for the hook declaration, on the FIRST binding of a
+  // name that needs several.
+  note: string | undefined;
+}>;
+
+// The lookup key a variant block uses to find the binding for one of its
+// leaves: the name alone is not enough once one name binds per family.
+export const unionBindingKey = (name: string, spec: FieldSpec): string =>
+  `${bindingFamily(spec)}:${name}`;
+
+// The bindings of one union, in declaration order, one per (name, family).
+//
+// Hoisting dedupes variant fields BY NAME: the hooks take the field name,
+// and the hook's value type is the union of every variant's type for it.
+// That is right while the variants agree on the kind of value. When they do
+// not, as in the common
+//   { type: "text", value: string } | { type: "number", value: number }
+// the one binding was typed string | number and spread into a text builder
+// (TS2345), a third variant without the key left the number control
+// reading a `valueNumberProps` const nobody hoisted (TS2304), and the
+// module layout imported builders for the first variant's kind only. Such a
+// name now gets one binding per family, each pinned to its own value type
+// the way a degraded leaf's binding is pinned, and each rendered inside the
+// variants that declare that kind (a control for the string, another for
+// the number). A name the variants agree on plans exactly as before.
+export const unionBindingRequests = (
+  spec: UnionSpec,
+  baseSegments: number,
+  budget: number,
+): readonly UnionBindingRequest[] => {
+  const commonNames = unionCommonFieldNames(spec);
+  type Leaf = Readonly<{
+    name: string;
+    label: string;
+    spec: FieldSpec;
+    hook: "field" | "variant";
+  }>;
+  const leaves = spec.variants
+    .flatMap((variant) => variant.fields)
+    .flatMap((field): readonly Leaf[] =>
+      commonNames.has(field.name)
+        ? // Common keys bind with the plain field hook; only scalar ones do
+          // (a common container's sub-paths belong to FieldPath, not here),
+          // and a dotted key is not a path at all.
+          !isUnaddressable(field.name) && isScalarSpec(field.spec)
+          ? [{ name: field.name, label: field.label, spec: field.spec, hook: "field" }]
+          : []
+        : variantLeavesOf(field, baseSegments, budget).flatMap(
+            (leaf): readonly Leaf[] =>
+              leaf.kind === "leaf"
+                ? [{ name: leaf.name, label: leaf.label, spec: leaf.spec, hook: "variant" }]
+                : [],
+          ),
+    );
+  const familiesOf = (name: string): readonly BindingFamily[] => [
+    ...new Set(
+      leaves
+        .filter((leaf) => leaf.name === name)
+        .map((leaf) => bindingFamily(leaf.spec)),
+    ),
+  ];
+  return leaves.reduce<
+    Readonly<{
+      seen: ReadonlySet<string>;
+      named: ReadonlySet<string>;
+      requests: readonly UnionBindingRequest[];
+    }>
+  >(
+    (acc, leaf) => {
+      const key = unionBindingKey(leaf.name, leaf.spec);
+      if (acc.seen.has(key)) return acc;
+      const family = bindingFamily(leaf.spec);
+      const families = familiesOf(leaf.name);
+      const conflicted = families.length > 1;
+      const specs = leaves
+        .filter(
+          (other) =>
+            other.name === leaf.name && bindingFamily(other.spec) === family,
+        )
+        .map((other) => other.spec);
+      return {
+        seen: new Set([...acc.seen, key]),
+        named: new Set([...acc.named, leaf.name]),
+        requests: [
+          ...acc.requests,
+          {
+            name: leaf.name,
+            label: leaf.label,
+            spec: leaf.spec,
+            specs,
+            hook: leaf.hook,
+            shared: leaf.hook === "field" && !conflicted,
+            pin: conflicted
+              ? familyPin(family)
+              : specs.some((one) => one.todo !== undefined)
+                ? DEGRADED_PIN
+                : "",
+            varSuffix: conflicted ? FAMILY_WORD[family] : "",
+            note:
+              conflicted && !acc.named.has(leaf.name)
+                ? `${lineCommentText(q(leaf.name))} is a different kind of value from variant to variant (${families.join(", ")}): one binding per kind, each pinned to its own type.`
+                : undefined,
+          },
+        ],
+      };
+    },
+    { seen: new Set<string>(), named: new Set<string>(), requests: [] },
+  ).requests;
+};
+
+// The hook-declaration comment of a binding that carries one (see
+// UnionBindingRequest.note), at `indent`.
+export const bindingNoteLines = (
+  note: string | undefined,
+  indent: string,
+): readonly string[] => (note === undefined ? [] : [`${indent}// ${note}`]);
+
 type RawUnionEntry = Readonly<{ segments: readonly string[]; spec: UnionSpec }>;
 
 // Unions at static object paths (not inside array rows, not nested inside
@@ -1398,11 +1597,11 @@ const unionEntry = (
             used: new Set([...withUnion, ...select.reserved]),
           };
         })();
-  const commonNames = unionCommonFieldNames(raw.spec);
-  // Distinct bindable names across the variants each get one binding,
+  // Each planned binding (see unionBindingRequests: one per distinct name,
+  // or per name and value family where the variants disagree) gets its var,
   // deduped against the discriminant var and every array/union identifier
-  // already claimed in this component, then split by whether the name is a
-  // common key (useField) or variant-only (useVariantField). Since
+  // already claimed in this component, then split by where it renders: once
+  // above the variant blocks (a shared common key) or inside them. Since
   // formstand 0.20 a variant-only name may be a DOTTED sub-path
   // ("size.w", "span.0"), variantLeavesOf flattens container variant
   // fields into their bindable scalar leaves.
@@ -1410,7 +1609,6 @@ const unionEntry = (
     used: ReadonlySet<string>;
     commonBindings: readonly UnionFieldBinding[];
     bindings: readonly UnionFieldBinding[];
-    seen: ReadonlySet<string>;
   }> = {
     used:
       clearableVars === undefined
@@ -1418,45 +1616,37 @@ const unionEntry = (
         : clearableVars.used,
     commonBindings: [],
     bindings: [],
-    seen: new Set<string>(),
   };
-  const collected = raw.spec.variants
-    .flatMap((variant) => variant.fields)
-    .flatMap((field): readonly NamedField[] =>
-      commonNames.has(field.name)
-        ? // Common keys bind with plain useField; only scalar ones do
-          // (a common container's sub-paths belong to FieldPath, not here).
-          isScalarSpec(field.spec)
-          ? [field]
-          : []
-        : variantLeavesOf(field, baseSegments, budget).flatMap((leaf) =>
-            leaf.kind === "leaf"
-              ? [{ name: leaf.name, label: leaf.label, spec: leaf.spec }]
-              : [],
-          ),
-    )
-    .reduce((acc, field) => {
-      if (acc.seen.has(field.name)) return acc;
-      const base = camelJoin([...raw.segments, ...field.name.split(".")]);
+  const collected = unionBindingRequests(raw.spec, baseSegments, budget).reduce(
+    (acc, request) => {
+      const base = `${camelJoin([...raw.segments, ...request.name.split(".")])}${request.varSuffix}`;
       // Number bindings reserve their hoisted `${var}NumberProps` const too
       // (kit backends emit it next to the hooks; see unionHooks) so a field
       // literally named like a derived const can't collide with it.
       const { varName, reserved } = allocateBindingVar(
         base,
-        field.spec.kind === "number",
+        request.spec.kind === "number",
         acc.used,
       );
-      const binding = { ...field, varName };
-      const isCommon = commonNames.has(field.name);
+      const binding: UnionFieldBinding = {
+        name: request.name,
+        label: request.label,
+        spec: request.spec,
+        varName,
+        hook: request.hook,
+        pin: request.pin,
+        note: request.note,
+      };
       return {
         used: new Set([...acc.used, ...reserved]),
-        commonBindings: isCommon
+        commonBindings: request.shared
           ? [...acc.commonBindings, binding]
           : acc.commonBindings,
-        bindings: isCommon ? acc.bindings : [...acc.bindings, binding],
-        seen: new Set([...acc.seen, field.name]),
+        bindings: request.shared ? acc.bindings : [...acc.bindings, binding],
       };
-    }, initial);
+    },
+    initial,
+  );
   return {
     used: collected.used,
     entry: {
@@ -1467,8 +1657,11 @@ const unionEntry = (
       tags: raw.spec.variants.map((variant) => variant.tag),
       commonBindings: collected.commonBindings,
       bindings: collected.bindings,
-      bindingByName: new Map(
-        collected.bindings.map((binding) => [binding.name, binding]),
+      bindingByKey: new Map(
+        collected.bindings.map((binding) => [
+          unionBindingKey(binding.name, binding.spec),
+          binding,
+        ]),
       ),
       commonBindingNames: new Set(
         collected.commonBindings.map((binding) => binding.name),
@@ -1507,8 +1700,7 @@ const collectUnions = (
 // only keeps the file compiling until the control is replaced. Shared with
 // the module layout (see moduleLayout's degradedPin) so the wording cannot
 // drift.
-export const DEGRADED_PIN =
-  " as unknown as UseFieldReturn<string | null | undefined>";
+export const DEGRADED_PIN = familyPin("text");
 
 export const degradedPin = (spec: FieldSpec): string =>
   spec.todo !== undefined ? DEGRADED_PIN : "";
@@ -1550,14 +1742,12 @@ const unionHooks = (
           `${ind(level + 1)}},`,
           `${ind(level)}};`,
         ]),
-    ...entry.commonBindings.map(
-      (binding) =>
-        `${ind(level)}const ${binding.varName} = useField(form, ${q(`${entry.path}.${binding.name}`)})${degradedPin(binding.spec)};`,
-    ),
-    ...entry.bindings.map(
-      (binding) =>
-        `${ind(level)}const ${binding.varName} = useVariantField(form, ${q(entry.path)}, ${q(binding.name)})${degradedPin(binding.spec)};`,
-    ),
+    ...[...entry.commonBindings, ...entry.bindings].flatMap((binding) => [
+      ...bindingNoteLines(binding.note, ind(level)),
+      binding.hook === "field"
+        ? `${ind(level)}const ${binding.varName} = useField(form, ${q(`${entry.path}.${binding.name}`)})${binding.pin};`
+        : `${ind(level)}const ${binding.varName} = useVariantField(form, ${q(entry.path)}, ${q(binding.name)})${binding.pin};`,
+    ]),
     ...(numberPropsHook === undefined
       ? []
       : [...entry.commonBindings, ...entry.bindings]
@@ -1784,11 +1974,12 @@ export const hasDegradedUnionBinding = (
       return spec.elements.some((element) =>
         hasDegradedUnionBinding(element, budget, count + 1),
       );
+    // Asked of the binding plan itself, so the gate and the emitted casts
+    // cannot disagree: a degraded leaf at any depth of a variant ("size.meta")
+    // and a name bound once per value family are pinned too.
     case "union":
-      return spec.variants.some((variant) =>
-        variant.fields.some(
-          (field) => isScalarSpec(field.spec) && field.spec.todo !== undefined,
-        ),
+      return unionBindingRequests(spec, count, budget).some(
+        (request) => request.pin !== "",
       );
     default:
       return false;
@@ -1812,11 +2003,23 @@ export const hasVariantFieldUsage = (
       );
     case "array":
       return hasVariantFieldUsage(spec.item, budget, count + 1);
+    // "Yields at least one bindable leaf", asked of the same collector the
+    // emitters bind from, not "is a scalar": a variant-only OBJECT or TUPLE
+    // flattens to dotted leaves ("size.w", "at.0") that bind through
+    // useVariantField too. With the scalar test a union whose variants held
+    // only containers emitted `useVariantField(form, "shape", "size.w")`
+    // with no import (and the module layout's hooks.ts did not export the
+    // hook its section imported). It also follows the collector on the two
+    // spots that bind nothing: a dotted key and a leaf past the depth budget.
     case "union": {
       const common = unionCommonFieldNames(spec);
       return spec.variants.some((variant) =>
         variant.fields.some(
-          (field) => isScalarSpec(field.spec) && !common.has(field.name),
+          (field) =>
+            !common.has(field.name) &&
+            variantLeavesOf(field, count, budget).some(
+              (leaf) => leaf.kind === "leaf",
+            ),
         ),
       );
     }
@@ -2377,7 +2580,9 @@ const unionLines = (
         flattened.flatMap((leaf): readonly string[] => {
           switch (leaf.kind) {
             case "leaf": {
-              const binding = entry.bindingByName.get(leaf.name);
+              const binding = entry.bindingByKey.get(
+                unionBindingKey(leaf.name, leaf.spec),
+              );
               // A leaf name shared with a COMMON key is already rendered
               // above; anything else always collected a binding.
               return binding === undefined
@@ -2426,7 +2631,7 @@ const unionLines = (
         flattened.length === 1 &&
         first !== undefined &&
         first.kind === "leaf" &&
-        entry.bindingByName.has(first.name);
+        entry.bindingByKey.has(unionBindingKey(first.name, first.spec));
       return single
         ? [
             `${ind(level)}{${entry.discriminantVar}.value === ${q(variant.tag)} && (`,
@@ -2939,14 +3144,12 @@ const emitUnionComponent = (
           "    },",
           "  };",
         ]),
-    ...u.commonBindings.map(
-      (binding) =>
-        `  const ${binding.varName} = useField(form, \`${t}.${templateEscape(binding.name)}\`)${degradedPin(binding.spec)};`,
-    ),
-    ...u.bindings.map(
-      (binding) =>
-        `  const ${binding.varName} = useVariantField(form, \`${t}\`, ${q(binding.name)})${degradedPin(binding.spec)};`,
-    ),
+    ...[...u.commonBindings, ...u.bindings].flatMap((binding) => [
+      ...bindingNoteLines(binding.note, "  "),
+      binding.hook === "field"
+        ? `  const ${binding.varName} = useField(form, \`${t}.${templateEscape(binding.name)}\`)${binding.pin};`
+        : `  const ${binding.varName} = useVariantField(form, \`${t}\`, ${q(binding.name)})${binding.pin};`,
+    ]),
     ...numberVars.map(
       (binding) =>
         `  const ${binding.varName}NumberProps = ${backend.numberPropsHook ?? ""}(${binding.varName});`,
@@ -5691,6 +5894,22 @@ const anyAddressableSectionField = (spec: FieldSpec): boolean => {
   }
 };
 
+// Whether any array editor renders at all: a top-level array (bound by a
+// hook in the form component) or an array inside a union variant (an
+// extracted Rows component on useVariantFieldArray). Both go through
+// backend.arraySection, so both need the kit's heading, list-error text and
+// Add/Remove button. The kit headers used to ask `arrays.length > 0`, which
+// only counts the first kind: a schema whose one array sat inside a variant
+// emitted <Typography>, <Heading>, <Title>, <Text> and (under --live, where
+// the submit button is gone) <Button> without importing them. An unimported
+// `Text` even resolves to the DOM global, so the error named JSX, not the
+// missing import.
+const rendersArrayEditor = (
+  arrays: readonly ArrayEntry[],
+  root: ObjectSpec,
+  budget: number,
+): boolean => arrays.length > 0 || hasVariantArrayUsage(root, budget);
+
 const muiBackend = (
   visual: VisualOptions,
   version: MuiVersion,
@@ -5783,7 +6002,8 @@ const muiBackend = (
 
   return {
   header: (usage, arrays, root, budget) => {
-    const hasSection = arrays.length > 0 || anyAddressableSectionField(root);
+    const hasArrays = rendersArrayEditor(arrays, root, budget);
+    const hasSection = hasArrays || anyAddressableSectionField(root);
     const hasTable = hasTableUsage(root, budget);
     const muiImports = [
       ...(hasSection && visual.sections === "collapsible"
@@ -5792,7 +6012,7 @@ const muiBackend = (
       ...(usage.autocomplete ? ["Autocomplete"] : []),
       "Box",
       // --live drops the submit button; arrays still render add/remove.
-      ...(scaffold.live && arrays.length === 0 ? [] : ["Button"]),
+      ...(scaffold.live && !hasArrays ? [] : ["Button"]),
       ...(hasSection && visual.sections === "panel"
         ? ["Card", "CardContent"]
         : []),
@@ -6303,7 +6523,8 @@ const shadcnBackend = (
         scaffold.live,
       ),
       // --live drops the submit button; arrays still render add/remove.
-      ...(scaffold.live && arrays.length === 0
+      // (An array inside a union variant counts, see rendersArrayEditor.)
+      ...(scaffold.live && !rendersArrayEditor(arrays, root, budget)
         ? []
         : [`import { Button } from "@/components/ui/button";`]),
       ...(usage.boolean
@@ -6982,12 +7203,13 @@ const chakraBackend = (
 
   return {
   header: (usage, arrays, root, budget) => {
-    const hasSection = arrays.length > 0 || anyAddressableSectionField(root);
+    const hasArrays = rendersArrayEditor(arrays, root, budget);
+    const hasSection = hasArrays || anyAddressableSectionField(root);
     const chakraImports = [
       ...(hasSection && visual.sections === "collapsible" ? ["Accordion"] : []),
       "Box",
       // --live drops the submit button; arrays still render add/remove.
-      ...(scaffold.live && arrays.length === 0 ? [] : ["Button"]),
+      ...(scaffold.live && !hasArrays ? [] : ["Button"]),
       ...(hasSection && visual.sections === "panel" ? ["Card"] : []),
       // Field.Root/Label/ErrorText wrap every non-boolean control (static
       // Bound* components and union controls alike, the autocomplete
@@ -7009,7 +7231,7 @@ const chakraBackend = (
       ...(usage.boolean ? ["Switch"] : []),
       ...(hasTableUsage(root, budget) ? ["Table"] : []),
       // Text renders each array's list-level error line.
-      ...(arrays.length > 0 ? ["Text"] : []),
+      ...(hasArrays ? ["Text"] : []),
       ...(usage.textarea ? ["Textarea"] : []),
     ];
     return [
@@ -7568,13 +7790,14 @@ const mantineBackend = (
 
   return {
   header: (usage, arrays, root, budget) => {
-    const hasSection = arrays.length > 0 || anyAddressableSectionField(root);
+    const hasArrays = rendersArrayEditor(arrays, root, budget);
+    const hasSection = hasArrays || anyAddressableSectionField(root);
     const mantineImports = [
       ...(hasSection && visual.sections === "collapsible" ? ["Accordion"] : []),
       ...(usage.autocomplete ? ["Autocomplete"] : []),
       "Box",
       // --live drops the submit button; arrays still render add/remove.
-      ...(scaffold.live && arrays.length === 0 ? [] : ["Button"]),
+      ...(scaffold.live && !hasArrays ? [] : ["Button"]),
       ...(hasSection && visual.sections === "panel" ? ["Card"] : []),
       ...(usage.enum ? ["NativeSelect"] : []),
       // Grid/Grid.Col lay out every multi-column section; the 1-column
@@ -7584,7 +7807,7 @@ const mantineBackend = (
       ...(usage.boolean ? ["Switch"] : []),
       ...(hasTableUsage(root, budget) ? ["Table"] : []),
       // Text renders each array's list-level error line.
-      ...(arrays.length > 0 ? ["Text"] : []),
+      ...(hasArrays ? ["Text"] : []),
       ...(usage.string || usage.date || usage.number ? ["TextInput"] : []),
       ...(usage.textarea ? ["Textarea"] : []),
       ...(hasSection ? ["Title"] : []),
@@ -8334,7 +8557,8 @@ const antdBackend = (
 
   return {
   header: (usage, arrays, root, budget) => {
-    const hasSection = arrays.length > 0 || anyAddressableSectionField(root);
+    const hasArrays = rendersArrayEditor(arrays, root, budget);
+    const hasSection = hasArrays || anyAddressableSectionField(root);
     const needsError =
       usage.string ||
       usage.date ||
@@ -8345,7 +8569,7 @@ const antdBackend = (
     const antdImports = [
       ...(usage.autocomplete ? ["AutoComplete"] : []),
       // --live drops the submit button; arrays still render add/remove.
-      ...(scaffold.live && arrays.length === 0 ? [] : ["Button"]),
+      ...(scaffold.live && !hasArrays ? [] : ["Button"]),
       ...(hasSection && visual.sections === "panel" ? ["Card"] : []),
       ...(usage.boolean ? ["Checkbox"] : []),
       ...(hasSection && visual.sections === "collapsible" ? ["Collapse"] : []),

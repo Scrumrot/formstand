@@ -32,7 +32,8 @@ import {
   collectOptionsProps,
   collectUsage,
   commentText,
-  DEGRADED_PIN,
+  PIN_PREFIX,
+  bindingNoteLines,
   degradedPin,
   lineCommentText,
   isAutocompleteLeaf,
@@ -70,7 +71,10 @@ import {
   kitCell,
   tableHeaderCells,
   tableRowShell,
+  unionBindingKey,
+  unionBindingRequests,
   unionCommonFieldNames,
+  type UnionBindingRequest,
   type VariantLeaf,
 } from "./codegen";
 import { type FieldSpec, type NamedField, labelFromName } from "./ir";
@@ -3192,56 +3196,36 @@ const rowUnionPieces = (
           unionVar: reserve("union", false),
           selectVar: reserve(`${discriminantVar}Select`, false),
         };
-  const commonNames = unionCommonFieldNames(spec);
   // Variant-only container fields flatten to their bindable scalar
   // leaves as DOTTED names ("size.w", formstand 0.20 variant
-  // sub-paths); common keys stay scalar-only plain-hook bindings.
+  // sub-paths); common keys stay scalar-only plain-hook bindings. The plan
+  // (one binding per name, or per name and value family where the variants
+  // disagree) is the single-file layout's, see unionBindingRequests.
   const baseSegments = pathSegmentCount(template);
-  const collected = spec.variants
-    .flatMap((variant) => variant.fields)
-    .flatMap((field): readonly UnionSectionBinding[] =>
-      (commonNames.has(field.name)
-        ? !isUnaddressable(field.name) && isScalarSpec(field.spec)
-          ? [{ name: field.name, label: field.label, spec: field.spec }]
-          : []
-        : variantLeavesOf(field, baseSegments, budget).flatMap((leaf) =>
-            leaf.kind === "leaf"
-              ? [{ name: leaf.name, label: leaf.label, spec: leaf.spec }]
-              : [],
-          )
-      ).map((entry) => ({ ...entry, varName: "" })),
-    )
-    .reduce<
-      Readonly<{
-        seen: ReadonlySet<string>;
-        common: readonly UnionSectionBinding[];
-        variant: readonly UnionSectionBinding[];
-      }>
-    >(
-      (acc, field) => {
-        if (acc.seen.has(field.name)) return acc;
-        const base = camelCase(field.name.split(".").join(" "));
-        const varName = reserve(
-          base.length === 0 ? "value" : camelIdent(base),
-          field.spec.kind === "number",
-        );
-        const binding = {
-          name: field.name,
-          label: field.label,
-          spec: field.spec,
-          varName,
-        };
-        const isCommon = commonNames.has(field.name);
-        return {
-          seen: new Set([...acc.seen, field.name]),
-          common: isCommon ? [...acc.common, binding] : acc.common,
-          variant: isCommon ? acc.variant : [...acc.variant, binding],
-        };
-      },
-      { seen: new Set<string>(), common: [], variant: [] },
-    );
-  const bindingByName = new Map(
-    collected.variant.map((binding) => [binding.name, binding]),
+  const requests = unionBindingRequests(spec, baseSegments, budget);
+  const collected = requests.reduce<
+    Readonly<{
+      common: readonly UnionSectionBinding[];
+      variant: readonly UnionSectionBinding[];
+    }>
+  >(
+    (acc, request) => {
+      const binding = sectionBinding(
+        request,
+        reserve(unionVarBase(request), request.spec.kind === "number"),
+      );
+      return {
+        common: request.shared ? [...acc.common, binding] : acc.common,
+        variant: request.shared ? acc.variant : [...acc.variant, binding],
+      };
+    },
+    { common: [], variant: [] },
+  );
+  const bindingByKey = new Map(
+    collected.variant.map((binding) => [
+      unionBindingKey(binding.name, binding.spec),
+      binding,
+    ]),
   );
   const commonBindingNames = new Set(collected.common.map((b) => b.name));
   const arrayRows = variantArrayRows(
@@ -3280,14 +3264,12 @@ const rowUnionPieces = (
           "    },",
           "  };",
         ]),
-    ...collected.common.map(
-      (binding) =>
-        `  const ${binding.varName} = ${naming.hook("Field")}(\`${template}.${templateEscape(binding.name)}\`)${degradedPin(binding.spec)};`,
-    ),
-    ...collected.variant.map(
-      (binding) =>
-        `  const ${binding.varName} = ${naming.hook("VariantField")}(\`${template}\`, ${q(binding.name)})${degradedPin(binding.spec)};`,
-    ),
+    ...[...collected.common, ...collected.variant].flatMap((binding) => [
+      ...bindingNoteLines(binding.note, "  "),
+      binding.hook === "field"
+        ? `  const ${binding.varName} = ${naming.hook("Field")}(\`${template}.${templateEscape(binding.name)}\`)${binding.pin};`
+        : `  const ${binding.varName} = ${naming.hook("VariantField")}(\`${template}\`, ${q(binding.name)})${binding.pin};`,
+    ]),
     ...numberPropsBindings(ui, [...collected.common, ...collected.variant]),
   ];
   const body = [
@@ -3321,7 +3303,9 @@ const rowUnionPieces = (
         flattened.flatMap((leaf): readonly string[] => {
           switch (leaf.kind) {
             case "leaf": {
-              const binding = bindingByName.get(leaf.name);
+              const binding = bindingByKey.get(
+                unionBindingKey(leaf.name, leaf.spec),
+              );
               return binding === undefined
                 ? []
                 : leafControl(
@@ -3367,7 +3351,7 @@ const rowUnionPieces = (
         first !== undefined &&
         first.kind === "leaf" &&
         first.spec.todo === undefined &&
-        bindingByName.has(first.name);
+        bindingByKey.has(unionBindingKey(first.name, first.spec));
       return single
         ? [
             `      {${discriminantVar}.value === ${q(variant.tag)} && (`,
@@ -3386,11 +3370,11 @@ const rowUnionPieces = (
   return {
     bindings,
     body,
-    specs: [
-      discriminantSpec,
-      ...collected.common.map((binding) => binding.spec),
-      ...collected.variant.map((binding) => binding.spec),
-    ],
+    // Every spec a control renders from, not the first-declared one per
+    // name: a variant block renders ITS spec (see the leaf arm above), so
+    // its builder must be imported even when another variant declared the
+    // name first with a different control.
+    specs: [discriminantSpec, ...requests.flatMap((request) => request.specs)],
     children: [...arrayRows.values()].map((made) =>
       nestedArrayComponents(ui, naming, made.entry, stems, budget, muiVersion),
     ),
@@ -5147,7 +5131,38 @@ type UnionSectionBinding = Readonly<{
   label: string;
   spec: FieldSpec;
   varName: string;
+  // Which hook declares it, the cast after the call, and the comment
+  // above it (see codegen's UnionBindingRequest).
+  hook: "field" | "variant";
+  pin: string;
+  note: string | undefined;
 }>;
+
+const sectionBinding = (
+  request: UnionBindingRequest,
+  varName: string,
+): UnionSectionBinding => ({
+  name: request.name,
+  label: request.label,
+  spec: request.spec,
+  varName,
+  hook: request.hook,
+  pin: request.pin,
+  note: request.note,
+});
+
+// The base name of a union binding's var in the module layout: the bare
+// field name (the section or Row is the scope, unlike the single-file
+// layout's path-prefixed vars), "value" when the name has no letters, and
+// the family word after it where one name needs a binding per family.
+const unionVarBase = (request: UnionBindingRequest): string => {
+  const camel = camelCase(request.name.split(".").join(" "));
+  return request.varSuffix === ""
+    ? camel.length === 0
+      ? "value"
+      : camelIdent(camel)
+    : `${camel.length === 0 ? "value" : camel}${request.varSuffix}`;
+};
 
 const unionSectionFile = (
   ui: ModuleUi,
@@ -5205,74 +5220,54 @@ const unionSectionFile = (
             used: new Set([...withUnion, ...select.reserved]),
           };
         })();
-  const commonNames = unionCommonFieldNames(spec);
-
-  // Scalar variant fields, deduped by name, split into common keys (bound with
-  // the plain useXField on `path.name`, since useXVariantField rejects them)
-  // and variant-only keys (useXVariantField).
+  // The planned bindings (see unionBindingRequests: one per name, or per
+  // name and value family where the variants disagree), split into the
+  // shared common keys (bound with the plain useXField on `path.name`,
+  // rendered once) and everything rendered inside a variant block.
   // Variant-only container fields flatten to their bindable scalar leaves
   // as DOTTED names ("size.w", formstand 0.20 variant sub-paths); common
   // keys stay scalar-only plain-hook bindings.
   const unionBaseSegments = pathSegmentCount(path);
-  const partitioned = spec.variants
-    .flatMap((variant) => variant.fields)
-    .flatMap((field): readonly Readonly<{ name: string; label: string; spec: FieldSpec }>[] =>
-      commonNames.has(field.name)
-        ? !isUnaddressable(field.name) && isScalarSpec(field.spec)
-          ? [{ name: field.name, label: field.label, spec: field.spec }]
-          : []
-        : variantLeavesOf(field, unionBaseSegments, budget).flatMap((leaf) =>
-            leaf.kind === "leaf"
-              ? [{ name: leaf.name, label: leaf.label, spec: leaf.spec }]
-              : [],
-          ),
-    )
-    .reduce<
-      Readonly<{
-        used: ReadonlySet<string>;
-        seen: ReadonlySet<string>;
-        common: readonly UnionSectionBinding[];
-        variant: readonly UnionSectionBinding[];
-      }>
-    >(
-      (acc, field) => {
-        if (acc.seen.has(field.name)) return acc;
-        const camel = camelCase(field.name.split(".").join(" "));
-        const base = camel.length === 0 ? "value" : camelIdent(camel);
-        // Number bindings reserve their hoisted `${var}NumberProps` const
-        // too (numberPropsBindings emits it next to the field hooks).
-        const { varName, reserved } = allocateBindingVar(
-          base,
-          field.spec.kind === "number",
-          acc.used,
-        );
-        const binding = {
-          name: field.name,
-          label: field.label,
-          spec: field.spec,
-          varName,
-        };
-        const isCommon = commonNames.has(field.name);
-        return {
-          used: new Set([...acc.used, ...reserved]),
-          seen: new Set([...acc.seen, field.name]),
-          common: isCommon ? [...acc.common, binding] : acc.common,
-          variant: isCommon ? acc.variant : [...acc.variant, binding],
-        };
-      },
-      {
-        used:
-          clearableVars?.used ??
-          new Set<string>([...sectionLocals, discriminantVar]),
-        seen: new Set<string>(),
-        common: [],
-        variant: [],
-      },
-    );
+  const requests = unionBindingRequests(spec, unionBaseSegments, budget);
+  const partitioned = requests.reduce<
+    Readonly<{
+      used: ReadonlySet<string>;
+      common: readonly UnionSectionBinding[];
+      variant: readonly UnionSectionBinding[];
+    }>
+  >(
+    (acc, request) => {
+      // Number bindings reserve their hoisted `${var}NumberProps` const
+      // too (numberPropsBindings emits it next to the field hooks).
+      const { varName, reserved } = allocateBindingVar(
+        unionVarBase(request),
+        request.spec.kind === "number",
+        acc.used,
+      );
+      const binding = sectionBinding(request, varName);
+      return {
+        used: new Set([...acc.used, ...reserved]),
+        common: request.shared ? [...acc.common, binding] : acc.common,
+        variant: request.shared ? acc.variant : [...acc.variant, binding],
+      };
+    },
+    {
+      used:
+        clearableVars?.used ??
+        new Set<string>([...sectionLocals, discriminantVar]),
+      common: [],
+      variant: [],
+    },
+  );
   const commonBindings = partitioned.common;
   const bindings = partitioned.variant;
   const commonBindingNames = new Set(commonBindings.map((b) => b.name));
-  const bindingByName = new Map(bindings.map((binding) => [binding.name, binding]));
+  const bindingByKey = new Map(
+    bindings.map((binding) => [
+      unionBindingKey(binding.name, binding.spec),
+      binding,
+    ]),
+  );
   // Arrays inside the variants: a Rows pair each, declared before the
   // section component, referenced inside the variant block.
   const stems = new Set<string>();
@@ -5327,7 +5322,9 @@ const unionSectionFile = (
         flattened.flatMap((leaf): readonly string[] => {
           switch (leaf.kind) {
             case "leaf": {
-              const binding = bindingByName.get(leaf.name);
+              const binding = bindingByKey.get(
+                unionBindingKey(leaf.name, leaf.spec),
+              );
               return binding === undefined
                 ? []
                 : leafControl(
@@ -5371,7 +5368,7 @@ const unionSectionFile = (
         first !== undefined &&
         first.kind === "leaf" &&
         first.spec.todo === undefined &&
-        bindingByName.has(first.name);
+        bindingByKey.has(unionBindingKey(first.name, first.spec));
       return single
         ? [
             `      {${discriminantVar}.value === ${q(variant.tag)} && (`,
@@ -5388,10 +5385,12 @@ const unionSectionFile = (
     }),
   ];
 
+  // Every spec a control renders from, not the first-declared one per
+  // name: a variant block renders ITS spec, so its builder must be imported
+  // even when another variant declared the name first with another control.
   const leafSpecs = [
     discriminantSpec,
-    ...commonBindings.map((binding) => binding.spec),
-    ...bindings.map((binding) => binding.spec),
+    ...requests.flatMap((request) => request.specs),
   ];
   // A union's children are conditional fragments (a leaf set per active
   // variant): under a container shell (antd Row, mantine Grid, mui Grid
@@ -5410,11 +5409,14 @@ const unionSectionFile = (
   ]);
 
   // The Rows pairs bind their leaves with the variant hook, so it is
-  // imported whenever a variant-only scalar OR a variant array exists.
+  // imported whenever a variant-only scalar OR a variant array exists. (An
+  // in-block binding can also be a common key bound once per value family,
+  // which uses the plain field hook: hooks.ts exports the variant hook only
+  // when a variant-only leaf exists, so the import asks the same question.)
   const partLines = arrayParts.flatMap((part) => part.lines);
   const hookImports = [
     naming.hook("Field"),
-    ...(bindings.length > 0 ||
+    ...(bindings.some((binding) => binding.hook === "variant") ||
     partLines.some((line) => line.includes(`${naming.hook("VariantField")}(`))
       ? [naming.hook("VariantField")]
       : []),
@@ -5471,14 +5473,12 @@ const unionSectionFile = (
             "    },",
             "  };",
           ]),
-      ...commonBindings.map(
-        (binding) =>
-          `  const ${binding.varName} = ${naming.hook("Field")}(${q(`${path}.${binding.name}`)})${degradedPin(binding.spec)};`,
-      ),
-      ...bindings.map(
-        (binding) =>
-          `  const ${binding.varName} = ${naming.hook("VariantField")}(${q(path)}, ${q(binding.name)})${degradedPin(binding.spec)};`,
-      ),
+      ...[...commonBindings, ...bindings].flatMap((binding) => [
+        ...bindingNoteLines(binding.note, "  "),
+        binding.hook === "field"
+          ? `  const ${binding.varName} = ${naming.hook("Field")}(${q(`${path}.${binding.name}`)})${binding.pin};`
+          : `  const ${binding.varName} = ${naming.hook("VariantField")}(${q(path)}, ${q(binding.name)})${binding.pin};`,
+      ]),
       // Kit number bindings hoist their props hook here, unconditionally,
       // even for a hidden variant's field, since the variant blocks below
       // are conditional JSX (React's rules of hooks).
@@ -5560,7 +5560,7 @@ export const emitModuleForm = (
 // the emitted content rather than re-derived in each builder: the pin text
 // is the single source of truth for whether the type is named.
 const withDegradedPinImport = (file: ModuleFile): ModuleFile => {
-  if (!file.content.includes(DEGRADED_PIN)) return file;
+  if (!file.content.includes(PIN_PREFIX)) return file;
   const lines = file.content.split("\n");
   const firstImport = lines.findIndex((line) => line.startsWith("import "));
   const importLine = `import type { UseFieldReturn } from "formstand";`;

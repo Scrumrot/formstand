@@ -256,6 +256,45 @@ export const variantKindConflictThreeSchema = z.object({
   ]),
 });
 
+// D3 inside array rows: the row union's component (single file) and the
+// Row's hoisted bindings (module layout) plan through the same function.
+// Booleans and dates join the two kinds above, so every value family that
+// has a builder of its own is pinned once.
+export const rowKindConflictSchema = z.object({
+  rules: z.array(
+    z.object({
+      name: z.string(),
+      setting: z.discriminatedUnion("type", [
+        z.object({ type: z.literal("text"), value: z.string() }),
+        z.object({ type: z.literal("number"), value: z.number() }),
+        z.object({ type: z.literal("flag"), value: z.boolean() }),
+        z.object({ type: z.literal("day"), value: z.date() }),
+        z.object({ type: z.literal("none") }),
+      ]),
+    }),
+  ),
+});
+
+// A dotted key every variant declares is not a path, so it is not bound.
+export const variantCommonDottedSchema = z.object({
+  pay: z.discriminatedUnion("method", [
+    z.object({ method: z.literal("card"), "a.b": z.string(), number: z.string() }),
+    z.object({ method: z.literal("cash"), "a.b": z.string() }),
+  ]),
+});
+
+// A degraded leaf one object down inside a variant: pinned like any other
+// degraded binding, so the plain kit must import the pin's type for it.
+export const variantNestedDegradedSchema = z.object({
+  shape: z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("box"),
+      size: z.object({ meta: z.record(z.string(), z.string()) }),
+    }),
+    z.object({ kind: z.literal("dot") }),
+  ]),
+});
+
 // E1. A tabular row with one degraded column.
 export const tableDegradedSchema = z.object({
   rows: z.array(
