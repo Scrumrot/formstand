@@ -1,5 +1,93 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+Found by an outside edge-case review. Each was reproduced before it was
+changed, and each has a test that fails without its fix.
+
+- 0.26.5 regression: clearing a field over
+  `z.preprocess(fn, z.string().optional()).nullable()` wrote `undefined`,
+  which goes to `fn` first, where 0.26.4 wrote the `null` the outer
+  `.nullable()` takes without running it. `emptyValueForSchema` reads
+  through a preprocess only while no wrapper in front of it has answered.
+- `setAtPath`, and so `setValue` and the array ops: a write refused below a
+  container that did not exist yet (an index over the cap, a string key
+  into what the schema says is an array) still created the missing objects
+  on the way down, holding `undefined`, right after warning "value left
+  unchanged". Nothing is written now, and the values keep their identity.
+- `setAtPath("__proto__.0", ...)` on an object with no such key of its own
+  wrote into a copy of `Object.prototype` where an array belonged.
+- `valuesEqual(new Array(3), [1, 2, 3])` was `true`, and `false` the other
+  way round. Every slot is compared now; a hole reads as `undefined`.
+- `isClearableSchema` asked whether each side of a `.pipe()` takes some
+  blank, not the one `emptyValueForSchema` states, so
+  `.nullable().pipe(z.string().optional())` was clearable to a `null` its
+  far side refuses. zod's types refuse such a pipe, so this reaches
+  JavaScript and casts only.
+- An object schema with digit keys (`z.object({ "2025": ... })`): the field
+  had no `emptyValue` or `clearable`, and a write below such a key created
+  an array where the schema states a record.
+- `dirtyFields()` and `diff()` reported a value under `"__proto__"` at the
+  root instead of at its key.
+- `persistForm` threw away a draft holding a `constructor` or `toString`
+  key that the initial values leave out, as a shape conflict.
+- `reset()` while a submit is still running: `isSubmitting` went `false`
+  although the next `submit()` was still skipped until the running one
+  settled, and a `setSubmitting(true)` from before the reset came back
+  afterwards and stayed. `isSubmitting` now stays `true` until the running
+  submit settles, then reads `false`.
+- An array op (`arrayPush`, `arrayRemove` and the rest) while a row's async
+  rule was in flight: the row's `isValidating` flag dropped at once, but
+  the pass still committed its error later, and after a remove it landed
+  on the row that had moved into that index. The op now drops those passes.
+- `resetField(path)` while that field's async rule was in flight: the pass
+  wrote its error back right after the reset cleared it, when the field
+  was already at its initial value or had no initial slot.
+- An array op on an array held inside a class instance, which the form
+  will not rebuild, still moved the rows' errors and touched marks.
+- `useField` with `debounceMs`: a validation waiting on its timer survived
+  `adoptValues(form.getState().values)` (the save-then-rebase recipe) and a
+  `reset()` followed by an edit to another field, and put its error on the
+  rebased form.
+- `useFormSteps`: after `back()` during a forward `goTo()`, the walk went on
+  to validate the steps ahead, writing their errors and touched marks. And
+  going back and forward again to the step an older `goTo()` started from
+  let that older call carry the wizard on to its target.
+- `DateField` and `dateInputProps`: picking a day over a date that is
+  already held stored a year under 100 as 19xx (`0050-06-15` became 1950).
+- `useFieldArray` on an array at the root of the form (reached through the
+  path-selector overload or a schema-less form): `update()` was dropped,
+  and a nested array's row ids did not follow their row through a move.
+- `useVariantField` and `useVariantFieldArray` with `""` as the union path
+  (schema-less and widened forms; the typed overloads do not offer it)
+  read `undefined` and wrote under a `""` key.
+- `useFieldArray`'s `remove`, `insert`, `move` and `swap` revalidated after
+  an op the form skipped for an index out of range, so a click that did
+  nothing put up the array's own error.
+- `focusFirstError` and `focusField`: a named control hidden with the
+  `hidden` attribute (or inside a `hidden` or `inert` ancestor) claimed its
+  path, could not be focused, and kept the visible `id={path}` control
+  from being tried. An `id` on an element with no `focus()` no longer
+  throws.
+- `FormstandDevtools`: an invalid `Date` in the values threw and took the
+  surrounding tree down; the panel kept showing "dirty" after
+  `adoptValues(form.getState().values)`; typed arrays and class instances
+  were listed key by key; a value that holds itself overflowed the stack.
+- `formstand/testing`: `fillAndBlurField` left an unhandled rejection when
+  both gates validated (`mode: "all"`) and an async rule threw. `fillFields`
+  returned nothing, so a fixture over an async rule had no pass to await;
+  it now returns each entry's result.
+
+### Docs
+
+- `usePersistForm`: the API page said the options are read again when
+  `options.storage` changes. They are not: storage is read through on every
+  call, so a swap moves the same draft to another backend without
+  reloading it. The page now says so, and says to give another user's
+  draft another `key`.
+
 ## 0.26.5 — 2026-12-18
 
 ### Fixed

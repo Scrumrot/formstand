@@ -1,5 +1,3 @@
-import { isPlainObject } from "../core/equality";
-
 // Walking a values object into the list of paths the panel shows.
 
 // Only a plain object is a container to recurse into, by the core's own
@@ -7,6 +5,15 @@ import { isPlainObject } from "../core/equality";
 // binds the Date itself. So is a typed array or a class instance, which a
 // test for "not an array, not a Date" walked key by key: ten thousand rows
 // for a ten-kilobyte Uint8Array.
+//
+// Spelled out here rather than imported from core/equality: a module the
+// panel shares with the main entry becomes a chunk both pay for (see
+// scripts/check-bundle-size.mjs), and this is three lines.
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== "object" || value === null) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
 
 // The addressable leaf paths of a values object, in declaration order.
 // Arrays contribute one path per ROW rather than one for the array, because

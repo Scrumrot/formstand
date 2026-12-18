@@ -37,9 +37,15 @@ import { gzipSync } from "node:zlib";
 // persist fills required gaps and asks the schema about kind changes,
 // submit takes an options object, createFormHooks binds every hook):
 // the ESM entry plus its chunks measured 23.2 kB, the CJS entry 22.8 kB.
+//
+// Raised on 2026-12-18 for the December edge-case review fixes (a refused
+// write travels as its own value, array ops and resetField disown the
+// passes under them, the debounced validation watches for a rebase, the
+// blank a pipe takes is judged per blank): about 0.7 kB on each entry, to
+// 25.7 kB ESM and 25.4 kB CJS.
 const BUDGETS = [
-  { label: "formstand (ESM)", file: "dist/index.js", budget: 26_000 },
-  { label: "formstand (CJS)", file: "dist/index.cjs", budget: 25_500 },
+  { label: "formstand (ESM)", file: "dist/index.js", budget: 26_900 },
+  { label: "formstand (CJS)", file: "dist/index.cjs", budget: 26_600 },
   { label: "formstand/devtools", file: "dist/devtools/index.js", budget: 3_600 },
   { label: "formstand/testing", file: "dist/testing/index.js", budget: 900 },
   {
