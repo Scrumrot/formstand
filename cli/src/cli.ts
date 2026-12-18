@@ -8,6 +8,7 @@ import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
 import { camelCase, isReservedWord, pascalCase } from "./casing";
+import { type ComponentNameCheck, checkComponentName } from "./componentName";
 import { type FormstandConfig, type Layout, type TestsConfig } from "./config";
 import {
   type UiTarget,
@@ -219,6 +220,14 @@ const COLUMNS_BY_TEXT: Readonly<Record<string, Columns>> = {
   "3": 3,
 };
 
+// The column count a flag or config value names, or undefined. Own keys
+// only: the table is a plain object, and indexing it with the user's text
+// found Object.prototype members, so `--columns toString` (or constructor,
+// or __proto__) was not undefined, passed as the column count, and a config
+// file saying the same exited 0. Same guard --schema's name lookup has.
+const columnsFromText = (text: string): Columns | undefined =>
+  Object.hasOwn(COLUMNS_BY_TEXT, text) ? COLUMNS_BY_TEXT[text] : undefined;
+
 type CliOptions = Readonly<{
   input: string;
   exportName?: string;
@@ -423,7 +432,7 @@ const parseRest = (
     if (value === undefined) {
       return { kind: "error", message: `missing value for ${head}` };
     }
-    const columns = COLUMNS_BY_TEXT[value];
+    const columns = columnsFromText(value);
     if (columns === undefined) {
       return {
         kind: "error",
@@ -465,7 +474,11 @@ const parseRest = (
     }
     return parseRest(after, { ...acc, pathDepth });
   }
-  const key = VALUE_FLAGS[head];
+  // Own keys only, like every lookup of user text in a plain-object table
+  // (see --columns above): a positional input named `toString`,
+  // `constructor` or `__proto__` used to find the inherited member here and
+  // was read as a value flag ("missing value for toString").
+  const key = Object.hasOwn(VALUE_FLAGS, head) ? VALUE_FLAGS[head] : undefined;
   if (key !== undefined) {
     const [value, ...after] = rest;
     if (value === undefined) {
@@ -478,27 +491,27 @@ const parseRest = (
       };
     }
     // The name is interpolated verbatim as a declared identifier (and, for
-    // --layout module, as file names and the index.ts export), reject
-    // anything that would emit unparseable code.
-    if (
-      head === "--name" &&
-      (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) || isReservedWord(value))
-    ) {
-      return {
-        kind: "error",
-        message: `--name must be a valid identifier (PascalCase recommended, e.g. ProfileForm), got "${value}"`,
-      };
+    // --layout module, as file names and the index.ts export) and is a JSX
+    // tag in the generated spec, so it must be an identifier that starts
+    // uppercase. The rule lives in checkComponentName, shared with the
+    // wizard's name question so the two cannot drift again; only the
+    // wording is this flag's own.
+    const nameCheck: ComponentNameCheck =
+      head === "--name" ? checkComponentName(value) : { kind: "ok" };
+    switch (nameCheck.kind) {
+      case "not-identifier":
+        return {
+          kind: "error",
+          message: `--name must be a valid identifier (PascalCase recommended, e.g. ProfileForm), got "${value}"`,
+        };
+      case "lowercase-first":
+        return {
+          kind: "error",
+          message: `--name must start with an uppercase letter (React treats a lowercase <${value} /> as a DOM tag), e.g. ${nameCheck.suggestion}, got "${value}"`,
+        };
+      case "ok":
+        return parseRest(after, { ...acc, [key]: value });
     }
-    // The name is also a JSX tag in the generated spec (`<profileForm />`),
-    // and JSX reads a lowercase-first tag as a DOM element, so the file
-    // parsed, typechecked, and rendered an unknown HTML tag at runtime.
-    if (head === "--name" && !/^[A-Z]/.test(value)) {
-      return {
-        kind: "error",
-        message: `--name must start with an uppercase letter (React treats a lowercase <${value} /> as a DOM tag), e.g. ${value.charAt(0).toUpperCase()}${value.slice(1)}, got "${value}"`,
-      };
-    }
-    return parseRest(after, { ...acc, [key]: value });
   }
   if (head.startsWith("-")) {
     return { kind: "error", message: `unknown flag ${head}` };
@@ -589,7 +602,7 @@ const parseConfig = (raw: unknown, from: string): LoadedConfig => {
     );
   }
   const columnsValue =
-    columns === undefined ? undefined : COLUMNS_BY_TEXT[String(columns)];
+    columns === undefined ? undefined : columnsFromText(String(columns));
   if (columns !== undefined && columnsValue === undefined) {
     throw new Error(`${from}: columns must be 1, 2, or 3`);
   }
@@ -1752,6 +1765,55 @@ const runJsonSchemaMode = (
   return runGeneratedSchemaMode(options, ir, schemaName, template);
 };
 
+// What one --watch regeneration came to. A value, because BOTH failures are
+// expected while someone is typing: `failed` is a run that reported its own
+// error and returned a code, `threw` is a run that threw (a TypeScript
+// syntax error, invalid JSON, a config override that no longer matches).
+export type WatchRegeneration =
+  | Readonly<{ kind: "regenerated" }>
+  | Readonly<{ kind: "failed" }>
+  | Readonly<{ kind: "threw"; message: string }>;
+
+// One regeneration, as the watcher's callback runs it: the same run() with
+// force on, since the rerun overwrites the destinations the first pass
+// wrote. The watcher used to call run() directly and attach only .then():
+// a thrown run left the promise rejected with nobody listening, Node
+// printed the stack and the watch process exited 1 on the first half-typed
+// save, while a run that RETURNED an error code survived. The throw is
+// caught here, at the process edge, and handed back as the third outcome.
+// Exported as the test seam: fs.watch itself never resolves.
+export const regenerateWatched = async (
+  options: CliOptions,
+  template?: Template,
+): Promise<WatchRegeneration> => {
+  try {
+    const code = await run({ ...options, force: true }, template);
+    return code === 0 ? { kind: "regenerated" } : { kind: "failed" };
+  } catch (e) {
+    return { kind: "threw", message: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+// The stderr lines for one outcome. A thrown run prints its message the way
+// main() prints any thrown error, then the same "still watching" line a
+// returned failure gets, so the two failures read alike.
+const watchLines = (
+  outcome: WatchRegeneration,
+  time: string,
+): readonly string[] => {
+  switch (outcome.kind) {
+    case "regenerated":
+      return [`regenerated (${time})`];
+    case "failed":
+      return ["regeneration failed; still watching"];
+    case "threw":
+      return [
+        `error: ${outcome.message}`,
+        "regeneration failed; still watching",
+      ];
+  }
+};
+
 // Regenerate on input change. The first run respects --force; reruns
 // overwrite the destinations they themselves wrote. Watching the parent
 // directory (filtered to the input's basename) survives editors that save
@@ -1776,12 +1838,10 @@ const runWatch = async (
       if (filename !== null && filename !== path.basename(inputAbs)) return;
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       pending.timer = setTimeout(() => {
-        void run({ ...options, force: true }, template).then((code) => {
-          stderr(
-            code === 0
-              ? `regenerated (${new Date().toLocaleTimeString()})`
-              : "regeneration failed; still watching",
-          );
+        // regenerateWatched never rejects (a thrown run is an outcome), so
+        // this promise needs no catch of its own.
+        void regenerateWatched(options, template).then((outcome) => {
+          watchLines(outcome, new Date().toLocaleTimeString()).forEach(stderr);
         });
       }, 80);
     });
@@ -1914,6 +1974,25 @@ export const main = async (
     stdout(manifest());
     return 0;
   }
+  // The wizard runs ALONE: it asks everything the other flags say, and a
+  // half-flags half-questions run would have two sources of truth. Checked
+  // BEFORE the --json dispatch below. That dispatch strips --json and
+  // re-enters main, so `--wizard --json` arrived here as a lone `--wizard`,
+  // passed the old check, and started the interactive interview under a
+  // caller that asked for one JSON document. Like --manifest above, a
+  // --json caller gets the refusal as a document.
+  if (argv.includes("--wizard") && argv.length !== 1) {
+    const message =
+      "--wizard runs alone, it asks everything the other flags cover";
+    if (argv.includes("--json")) {
+      stdout(
+        `${JSON.stringify({ ok: false, files: [], notes: [], error: message } satisfies JsonRun)}\n`,
+      );
+      return 1;
+    }
+    stderr(`error: ${message}`);
+    return 1;
+  }
   // The JSON run wraps the ordinary one (it installs the sink, re-enters
   // main without the flag, then prints the document), so it is dispatched
   // before anything below writes to the terminal. --help stays text.
@@ -1929,13 +2008,8 @@ export const main = async (
     );
     return 1;
   }
+  // A lone --wizard: any other argument beside it was refused above.
   if (argv.includes("--wizard")) {
-    // The wizard runs ALONE: it asks everything the other flags say, and a
-    // half-flags half-questions run would have two sources of truth.
-    if (argv.length !== 1) {
-      stderr("error: --wizard runs alone, it asks everything the other flags cover");
-      return 1;
-    }
     const wired =
       wizardIo === undefined
         ? readlineWizardIo()

@@ -1,4 +1,4 @@
-import { isReservedWord } from "./casing";
+import { checkComponentName } from "./componentName";
 
 // The --wizard flow: the flag questions asked one at a time, ending with
 // the composed formstand-gen command printed so the run is reproducible
@@ -171,7 +171,26 @@ const UI_CHOICES: readonly Choice[] = [
   { value: "antd", label: "antd: Ant Design 6" },
 ];
 
-const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+// The name question's validator: Enter (derive the name) is always fine,
+// anything typed must pass the SAME rule the --name flag applies
+// (checkComponentName). The question used to carry its own copy of the
+// identifier test and lacked the uppercase rule, so `profileForm` was
+// accepted here, the interview ran to the end, and the composed command
+// then failed on "--name must start with an uppercase letter": an invalid
+// answer exited the run instead of re-asking. No `default` arm: a new
+// verdict must be worded here before this compiles.
+const componentNameProblem = (candidate: string): string | undefined => {
+  if (candidate === "") return undefined;
+  const check = checkComponentName(candidate);
+  switch (check.kind) {
+    case "ok":
+      return undefined;
+    case "not-identifier":
+      return "the name must be a valid identifier (PascalCase recommended, e.g. ProfileForm)";
+    case "lowercase-first":
+      return `the name must start with an uppercase letter (React treats a lowercase <${candidate} /> as a DOM tag), e.g. ${check.suggestion}`;
+  }
+};
 
 const askInput = async (io: WizardIo): Promise<string> => {
   const value = await askText(io, "Schema or types file", "", (candidate) =>
@@ -295,10 +314,7 @@ export const runWizard = async (io: WizardIo): Promise<WizardOutcome> => {
     io,
     "Component name (--name, Enter derives it)",
     "",
-    (candidate) =>
-      candidate !== "" && (!IDENTIFIER.test(candidate) || isReservedWord(candidate))
-        ? "the name must be a valid identifier (PascalCase recommended, e.g. ProfileForm)"
-        : undefined,
+    componentNameProblem,
   );
   const { out, force } = await askOut(io, layout);
   const schemaOut =
