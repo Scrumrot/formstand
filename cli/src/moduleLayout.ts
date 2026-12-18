@@ -2356,7 +2356,12 @@ const adapterFile = (
     }
   })();
   if (adapterSection === undefined) return undefined;
-  const needsText = usage.string || usage.date;
+  // The textarea override spreads every kit's TEXT adapter (see each
+  // adapter section's `usage.string || usage.textarea` gate), so it needs
+  // the adapter's ChangeEvent like a string does: a textarea-only schema
+  // used to write no adapter at all, and once it did, a builder that named
+  // ChangeEvent unimported.
+  const needsText = usage.string || usage.date || usage.textarea;
   // mui's Switch adapter also types its onChange with ChangeEvent, so a
   // boolean-only schema needs the import too; chakra's select is a native
   // <select> (ChangeEvent), but its Switch takes a details callback;
@@ -2385,7 +2390,8 @@ const adapterFile = (
           usage.date ||
           usage.number ||
           usage.enum ||
-          usage.autocomplete
+          usage.autocomplete ||
+          usage.textarea
             ? [`import { Typography } from "antd";`]
             : []),
           ...(usage.boolean

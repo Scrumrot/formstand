@@ -1892,6 +1892,52 @@ export const collectTableUsage = (
   }
 };
 
+// Whether any table has a DEGRADED column: its hoisted cell binding carries
+// the degradedPin cast (see emitTableRowComponents), which names the
+// UseFieldReturn type. The kit backends import that type whenever a leaf
+// exists; plain imports it only on demand, and used to look at union
+// bindings alone, so a table with one z.record column shipped the cast with
+// the type unimported. Same walk as collectTableUsage, so the gate and the
+// emitted pin cannot disagree on which arrays are tables.
+export const hasDegradedTableColumn = (
+  spec: FieldSpec,
+  budget: number,
+  count = 0,
+): boolean => {
+  if (overDepthBudget(spec, count, budget)) return false;
+  switch (spec.kind) {
+    case "object":
+      return spec.fields.some((field) =>
+        hasDegradedTableColumn(field.spec, budget, count + 1),
+      );
+    case "array": {
+      const columns = tableColumns(
+        spec.item,
+        count + 1,
+        budget,
+        spec.override?.layout,
+      );
+      return columns === undefined
+        ? hasDegradedTableColumn(spec.item, budget, count + 1)
+        : columns.some((column) => column.spec.todo !== undefined);
+    }
+    case "union": {
+      const common = unionCommonFieldNames(spec);
+      return spec.variants.some((variant) =>
+        variant.fields.some(
+          (field) =>
+            !common.has(field.name) &&
+            hasDegradedTableColumn(field.spec, budget, count + 1),
+        ),
+      );
+    }
+    // Scalars and tuples hold no table (a deliberate subset: only the kinds
+    // collectTableUsage descends into can).
+    default:
+      return false;
+  }
+};
+
 // A path prefix under construction. For dynamic prefixes (inside array rows)
 // `text` is already template-escaped, apart from the deliberate ${index}
 // hole for the current row and ${p0}, ${p1}, ... holes for enclosing rows,
@@ -4356,9 +4402,10 @@ const plainBackend = (
       ...formstandImports.map((name) => `  ${name},`),
       // FieldFormApi types the in-file controls' form props.
       ...(inFileControls ? ["  type FieldFormApi,"] : []),
-      // UseFieldReturn is named only by the degradedPin cast on a hoisted
-      // union binding.
-      ...(hasDegradedUnionBinding(root, budget)
+      // UseFieldReturn is named only by the degradedPin cast, on a hoisted
+      // union binding or on a table cell's binding.
+      ...(hasDegradedUnionBinding(root, budget) ||
+      hasDegradedTableColumn(root, budget)
         ? ["  type UseFieldReturn,"]
         : []),
       `} from "formstand";`,
@@ -4565,13 +4612,20 @@ export const gridSxProps = (columns: number): string =>
 export const gridColsClass = (columns: number): string =>
   columns > 1 ? ` md:grid-cols-${columns}` : "";
 
+// A textarea override counts: it renders a Bound component (and, in the
+// module layout, an adapter builder) exactly like a plain string, but is
+// tallied under `textarea` and NOT `string` (see KindUsage). Without it a
+// schema whose only leaf is a textarea emitted BoundTextareaField with no
+// useField/BoundFieldProps/UseFieldReturn import, and the module layout
+// skipped the adapter file its field component imports.
 export const hasLeafUsage = (usage: KindUsage): boolean =>
   usage.string ||
   usage.date ||
   usage.number ||
   usage.boolean ||
   usage.enum ||
-  usage.autocomplete;
+  usage.autocomplete ||
+  usage.textarea;
 
 // The kit backends the shared snippet helpers below parameterize over
 // (everything but plain and custom templates).
@@ -6846,14 +6900,17 @@ const chakraBackend = (
     ];
     return [
       // The Switch adapter's onCheckedChange is a details callback, so only
-      // the DOM-event adapters need ChangeEvent (the autocomplete override
-      // rides the text adapter).
+      // the DOM-event adapters need ChangeEvent (the autocomplete and
+      // textarea overrides ride the text adapter, so each counts: a
+      // textarea-only schema used to emit the adapter's ChangeEvent
+      // unimported).
       ...reactImportLines(
         usage.string ||
           usage.date ||
           usage.number ||
           usage.enum ||
-          usage.autocomplete,
+          usage.autocomplete ||
+          usage.textarea,
         usage.number,
         scaffold.live,
       ),
@@ -6985,13 +7042,16 @@ export const mantineAdapterSection = (usage: KindUsage, exp = ""): string => {
   // The error line renders through each control's own `error` prop, so the
   // builders embed `error: fieldError(field)`, every non-boolean leaf needs
   // the helper (the Switch renders no error line, like the other backends'
-  // booleans).
+  // booleans). The textarea override spreads mantineTextInputProps, which
+  // embeds the same call: a textarea-only schema used to emit the builder
+  // with `fieldError` undeclared.
   const needsError =
     usage.string ||
     usage.date ||
     usage.number ||
     usage.enum ||
-    usage.autocomplete;
+    usage.autocomplete ||
+    usage.textarea;
   const textAdapter = [
     "",
     `${exp}const mantineTextInputProps = <T extends string | null | undefined>(`,
@@ -7600,13 +7660,16 @@ export const antdAdapterSection = (usage: KindUsage, exp = ""): string => {
   // Error text renders through the explicit FieldError line and `status`
   // paints the control; both read fieldError, so every non-boolean leaf
   // needs the helpers (Checkbox renders no error line, like the other
-  // backends' booleans).
+  // backends' booleans). The textarea override reads both too (its
+  // builder sets `status`, its component renders the FieldError line): a
+  // textarea-only schema used to emit them undeclared.
   const needsError =
     usage.string ||
     usage.date ||
     usage.number ||
     usage.enum ||
-    usage.autocomplete;
+    usage.autocomplete ||
+    usage.textarea;
   const errorHelper = [
     ...FIELD_ERROR_HELPER,
     "",
