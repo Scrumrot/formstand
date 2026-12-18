@@ -118,10 +118,13 @@ describe("clearing a control over a preprocessed field", () => {
 
   it("writes the null a number's schema takes, and keeps the text its function was written for", () => {
     const form = createForm(schema, { initialValues: { qty: 5, note: "hi" } });
+    // A preprocess takes `unknown`, so the typed paths have no number or text
+    // field to offer here and the names are given past them, as an app with
+    // such a schema has to.
     const { container } = render(
       <>
-        <NumberField form={form} path="qty" />
-        <TextField form={form} path="note" />
+        <NumberField form={form} path={"qty" as never} />
+        <TextField form={form} path={"note" as never} />
       </>,
     );
     const [qty, note] = [...container.querySelectorAll("input")];
