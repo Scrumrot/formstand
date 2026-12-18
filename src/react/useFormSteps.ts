@@ -151,17 +151,24 @@ export const useFormSteps = <
   // would land two steps past where they now are, so each transition
   // re-checks that the step is still the one it validated before writing,
   // and otherwise leaves the user's newer navigation alone.
+  //
+  // "Still the one it validated" is a count of navigations, not the step
+  // index: back() and then forward again lands on the same index, and an
+  // older goTo() that settled after it took the wizard on to ITS target.
   const currentStep = useRef(step);
+  const navigations = useRef(0);
   const navigate = useCallback((target: number): void => {
     currentStep.current = target;
+    navigations.current += 1;
     setStep(target);
   }, []);
 
   const next = useCallback(async (): Promise<boolean> => {
     const from = currentStep.current;
+    const started = navigations.current;
     const ok = await validateStep(from);
     if (!ok) return false;
-    if (currentStep.current !== from) return false;
+    if (navigations.current !== started) return false;
     // Clamped at 0 as well: with no steps defined the last index is -1.
     const target = Math.max(0, Math.min(from + 1, latest.current.length - 1));
     navigate(target);
@@ -182,22 +189,26 @@ export const useFormSteps = <
       // finite number is a no-op that resolves where the form is.
       if (!Number.isFinite(target)) return currentStep.current;
       const from = currentStep.current;
+      const started = navigations.current;
       const clamped = Math.max(0, Math.min(Math.trunc(target), count - 1));
       if (clamped <= from) {
         navigate(clamped);
         return clamped;
       }
       // Walk forward, validating each step on the way; land on the first
-      // failure so its errors are on screen.
+      // failure so its errors are on screen. The walk stops where it is
+      // once the user has navigated: it used to go on to validate the
+      // steps ahead, writing their errors and marking their fields touched
+      // while the user sat on a step behind them.
       const walk = async (at: number): Promise<number> => {
-        if (at >= clamped) return clamped;
+        if (at >= clamped || navigations.current !== started) return at;
         return (await validateStep(at)) ? walk(at + 1) : at;
       };
       const landed = await walk(from);
       // The user navigated during the walk (back(), or another goTo that
       // resolved first): their newer position wins, and the caller learns
       // where the form actually is.
-      if (currentStep.current !== from) return currentStep.current;
+      if (navigations.current !== started) return currentStep.current;
       navigate(landed);
       setVisited(
         (prev) =>

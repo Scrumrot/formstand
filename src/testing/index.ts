@@ -90,7 +90,16 @@ export const fillAndBlurField = <
   value: FieldValue<z.input<TSchema>, P>,
 ): FieldValidationResult | undefined => {
   const filled = fillField(form, path, value);
-  return blurField(form, path) ?? filled;
+  const blurred = blurField(form, path);
+  // Both gates fired (mode "all", or a touched field under "onTouched"):
+  // the blur's pass is the one handed back, and the fill's is superseded.
+  // Nobody can await that one, so a refinement that throws in it is
+  // observed here; left alone it failed the test run as an unhandled
+  // rejection the test had no way to catch.
+  if (blurred !== undefined && filled?.kind === "pending") {
+    void filled.promise.catch(() => undefined);
+  }
+  return blurred ?? filled;
 };
 
 // Fill several fields in one call: entries are applied in order, each
@@ -99,6 +108,11 @@ export const fillAndBlurField = <
 // per call: `fillFields(form, { age: "x" })` is a compile error exactly
 // as `fillField(form, "age", "x")` is. Fixtures that are genuinely
 // runtime-keyed cast at the call site.
+//
+// Returns each entry's fillField result, in the order given, so a test
+// over an async rule has the pending passes to await: with nothing handed
+// back the test could only guess at a delay, and a refinement that threw
+// in one of them failed the run as an unhandled rejection.
 export const fillFields = <
   TSchema extends z.ZodType,
   D extends PathDepth = DefaultPathDepth,
@@ -107,15 +121,14 @@ export const fillFields = <
   values: Readonly<{
     [P in FieldPath<z.input<TSchema>, D>]?: FieldValue<z.input<TSchema>, P>;
   }>,
-): void => {
-  Object.entries(values).forEach(([path, value]) => {
+): readonly (FieldValidationResult | undefined)[] =>
+  Object.entries(values).map(([path, value]) =>
     fillField(
       form,
       path as FieldPath<z.input<TSchema>, D>,
       value as never,
-    );
-  });
-};
+    ),
+  );
 
 // Submit with a no-op handler and hand back the SubmitResult: "valid"
 // carries the parsed z.output data, "invalid" the ErrorMap (written to

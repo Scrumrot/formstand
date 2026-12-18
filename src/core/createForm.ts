@@ -1066,6 +1066,24 @@ export const createForm = <
     return pass;
   };
 
+  // Take the field passes at `path` and below away from whoever is running
+  // them, so none of them commits. For a writer that clears those fields'
+  // errors and in-flight flags itself: the values-changed guard does not
+  // cover it, since a field pass is only stale when ITS slot changed
+  // (scopeStale), and the slot can sit unchanged under such a write. The
+  // whole-form and submit passes are not field passes and keep their
+  // tokens, whatever the path (a runtime "" scopes every field).
+  const disownFieldPasses = (path: string): void => {
+    [...sequences.keys()]
+      .filter(
+        (key) =>
+          key !== FORM_SEQ_KEY &&
+          key !== SUBMIT_SEQ_KEY &&
+          (path === "" || isPathOrChild(key, path)),
+      )
+      .forEach((key) => sequences.delete(key));
+  };
+
   const validateAsyncOnForm = async (): Promise<
     SettledValidationResult<z.output<TSchema>>
   > => {
@@ -1332,6 +1350,12 @@ export const createForm = <
     const arr: readonly unknown[] = Array.isArray(current) ? current : [];
     const next = nextArray(arr);
     const written = setAtPath(store.getState().values, path, next, kindAt);
+    // A write setAtPath refused (an array held inside a class instance or a
+    // Date, which it will not rebuild) leaves the values as they were. The
+    // rows did not move, so re-keying errors and touched to where they
+    // would have gone described an array the form does not hold. setValue
+    // has the same guard.
+    if (written === store.getState().values) return;
     // The op rebuilds every ancestor's array (spine copy) and re-seats its
     // rows' descendant arrays under new indices — those paths' records no
     // longer describe the arrays now living there. The op's OWN path keeps
@@ -1355,6 +1379,14 @@ export const createForm = <
         mapping: invertMapper(mapper, current.length, next.length),
       });
     }
+    // The flags under the array are dropped below, so the passes they
+    // belong to must not commit either. They used to fail the
+    // values-changed guard on their own; since a field pass goes stale only
+    // when its own slot changes, a pass on "items.0" outlived a push (the
+    // row is the same row), and after a remove it committed the removed
+    // row's verdict at an index another row now holds, all with the flag
+    // already reading "not validating".
+    disownFieldPasses(path);
     store.setState((state) => {
       return {
         ...state,
@@ -1372,12 +1404,11 @@ export const createForm = <
           ),
         }),
         touched: reKeyByArrayPath(state.touched, path, mapper),
-        // Drop (don't re-key) in-flight flags under the array: the op changes
-        // `values`, so every pass they belong to fails its values-changed
-        // guard and never commits — but each pass's cleanup omits its
-        // ORIGINAL key, so a re-keyed entry would be orphaned and stick
-        // forever. Dropped, the flag is gone now and the cleanup is a
-        // harmless no-op.
+        // Drop (don't re-key) in-flight flags under the array: every pass
+        // they belong to was disowned above and never commits — but each
+        // pass's cleanup omits its ORIGINAL key, so a re-keyed entry would
+        // be orphaned and stick forever. Dropped, the flag is gone now and
+        // the cleanup is a harmless no-op.
         isValidating: omitScope(state.isValidating, [path]),
       };
     });
@@ -1789,6 +1820,12 @@ export const createForm = <
     },
     reset: (nextInitial, resetOptions) => {
       sequences.clear();
+      // A submit still running keeps its count, so the next submit() is
+      // skipped until it settles: isSubmitting says so below, as restore()
+      // has it, where a bare false left the button enabled over a submit
+      // that then did nothing. What the running submit puts back when it
+      // settles is false, not a setSubmitting(true) from before the reset.
+      inFlight.baseline = false;
       // reset can restore the exact initialValues REFERENCE, so stale
       // records must go before an old array reference recurs and falsely
       // chains against them.
@@ -1818,7 +1855,7 @@ export const createForm = <
               })),
           touched:
             resetOptions?.keepTouched === true ? state.touched : emptyBools,
-          isSubmitting: false,
+          isSubmitting: inFlight.count > 0,
           submitCount:
             resetOptions?.keepSubmitCount === true ? state.submitCount : 0,
           isValidating: emptyBools,
@@ -1853,6 +1890,11 @@ export const createForm = <
         // has already seen (chain-breaking write, like setValue).
         clearArrayOpsUnder(store, path);
       }
+      // The error and the in-flight flag are cleared below; a pass still
+      // running on this field would write its error straight back. It is
+      // not stale by its own lights when the field already held its
+      // initial value, or has no initial slot to return to.
+      disownFieldPasses(path);
       store.setState((state) => ({
         ...state,
         values: initialSlot.exists

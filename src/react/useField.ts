@@ -237,11 +237,16 @@ export function useField<TValue = unknown>(
   // the first debounced trigger and cancelled by the effect cleanup on
   // unmount or identity change — the ref keeps it across renders.
   const debouncerRef = useRef<Debouncer | null>(null);
+  // The store subscription that watches for a rebase while a debounced
+  // validation is waiting (see triggerValidate). At most one at a time.
+  const rebaseWatchRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     return () => {
       debouncerRef.current?.cancel();
       debouncerRef.current = null;
+      rebaseWatchRef.current?.();
+      rebaseWatchRef.current = null;
     };
   }, [form, path, debounceMs]);
 
@@ -276,9 +281,35 @@ export function useField<TValue = unknown>(
       // scheduled its own validation, or was a restore to other values).
       // Scheduling runs after setValue, so the captured value is the
       // keystroke being validated.
+      //
+      // Those two look at the state the timer finds, and a rebase can be
+      // gone from it by then: adoptValues(form.getState().values), the
+      // save-then-rebase recipe, keeps the values reference, and an edit to
+      // another field after a reset moves values off initialValues again.
+      // Both left the timer to commit an error onto the rebased form. So
+      // the wait itself watches the store, and a rebase seen as it happens
+      // (initialValues replaced, or values moved ONTO initialValues) cancels
+      // the timer.
       const scheduledValues = form.store.getState().values;
       const scheduled = getAtPath(scheduledValues, path);
+      rebaseWatchRef.current?.();
+      const stopWatching = form.store.subscribe((next, prev) => {
+        const rebased =
+          next.initialValues !== prev.initialValues ||
+          (next.values !== prev.values && next.values === next.initialValues);
+        if (!rebased) return;
+        debouncer.cancel();
+        stopWatching();
+        if (rebaseWatchRef.current === stopWatching) {
+          rebaseWatchRef.current = null;
+        }
+      });
+      rebaseWatchRef.current = stopWatching;
       debouncer.schedule(() => {
+        stopWatching();
+        if (rebaseWatchRef.current === stopWatching) {
+          rebaseWatchRef.current = null;
+        }
         const state = form.store.getState();
         const rebased =
           state.values !== scheduledValues &&
