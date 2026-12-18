@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Clearing a number input over `z.preprocess(fn, z.number().nullable())`
+  writes `null`, the blank the schema behind the preprocess states. It
+  used to get `undefined`, the fallback for a required field, which a
+  nullable schema refuses unless `fn` turns it into something else.
+  `emptyValueForSchema` and `useField`'s `emptyValue` now read
+  through a preprocess. `isClearableSchema` does not, as before: a text
+  input over a preprocess keeps its `""`, which is what such a function
+  is usually written for.
+
+### Docs
+
+- `reset(nextInitial)` merges over the starting values, so a key left
+  out keeps the value it had. The pages that suggest `form.reset(values)`
+  for data that arrives later now say to give every key when the form is
+  to hold a different record, or to use `adoptValues`.
+
 ## 0.26.4 — 2026-12-16
 
 ### Fixed

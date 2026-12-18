@@ -83,7 +83,7 @@ Two different contracts for replacing values:
 | `isValidating` / `isValidatingForm` | cleared | cleared (the rebase disowns in-flight passes, so their flags must not linger) |
 | use case | "start over" | mid-session rebase (a save succeeded; the saved data is the new baseline) |
 
-`reset`'s partial `nextInitial` is shallow-merged into the existing initial values when both are plain records, and replaces them wholesale otherwise, as with array-rooted or scalar-rooted schemas. There is no `keepDirty` option because dirtiness derives from values vs initial: reset makes them equal, so everything reads clean by definition.
+`reset`'s partial `nextInitial` is shallow-merged into the existing initial values when both are plain records, and replaces them wholesale otherwise, as with array-rooted or scalar-rooted schemas. A key `nextInitial` leaves out keeps the starting value it had. So when the form is to hold another record (the next row of a list, say), give `reset` every key, with `undefined` for the ones that record does not have: otherwise the last record's values stay under them. `adoptValues` replaces the values whole and carries nothing over. There is no `keepDirty` option because dirtiness derives from values vs initial: reset makes them equal, so everything reads clean by definition.
 
 `resetField(path)` is the single-field version: the value returns to its initial slice, and error/touched/validating state at the path and its descendants is cleared.
 

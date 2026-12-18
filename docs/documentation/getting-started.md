@@ -64,7 +64,7 @@ const SignUpForm = () => {
 
 That's a complete working form: `mode: "onBlur"` validates each field when you leave it, and `handleSubmit` runs a full validation pass (calling `preventDefault` for you) and only calls your handler with typed, parsed data when the schema passes. The bound components render labels, wire accessibility attributes, and show the field's error message. See [Bound components](./components).
 
-`useForm` creates the form lazily on first render and holds the same instance for the component's lifetime. Schema and options are locked in at that point; to load values that arrive later (e.g. from a fetch), call `form.adoptValues(values)` or `form.reset(values)` rather than changing the options.
+`useForm` creates the form lazily on first render and holds the same instance for the component's lifetime. Schema and options are locked in at that point; to load values that arrive later (e.g. from a fetch), call `form.adoptValues(values)` or `form.reset(values)` rather than changing the options. `reset` merges what it is given over the starting values, so give it every key when the form is to hold a different record ([`reset` vs `adoptValues`](./state#reset-vs-adoptvalues)).
 
 ## The mental model
 
