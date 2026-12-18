@@ -3,7 +3,9 @@ import {
   FORMSTAND_PATH_DEPTH,
   blankNeedsCast,
   emitInitialValues,
+  lineCommentText,
   pathDepthOption,
+  q,
   todoFieldPaths,
   unmodeledCheckPaths,
 } from "./codegen";
@@ -55,7 +57,21 @@ const HEADER =
   "// It regenerates WITH the component: the two are one unit, and the\n" +
   "// fills go by label, so a hand-renamed label fails here on purpose.";
 
-const q = JSON.stringify;
+// Every string literal in a spec goes through codegen's `q` (imported
+// above), not a bare JSON.stringify: paths, labels, enum options and
+// samples are schema text, and JSON.stringify leaves U+2028 and U+2029
+// raw. Inside a string literal that is legal, but the same quoted path is
+// also written into `//` comments below, and both characters END a line
+// comment, so a property name carrying one put the rest of its text on a
+// line of its own, as code. `q` escapes them.
+
+// One `//` line carrying schema-derived text (paths, check names). The
+// check names are raw schema text: a JSON Schema `format` is copied into
+// unmodeledChecks as written, and `"format": "custom\nexport const
+// INJECTED = true; //"` used to end the comment and run in the user's test
+// runner. lineCommentText collapses every line terminator, so the text
+// cannot leave the line it started on, whatever it contains.
+const commentLine = (text: string): string => `  // ${lineCommentText(text)}`;
 
 // vitest imports its globals; jest provides them as real globals.
 const globalsImport = (runner: "vitest" | "jest"): readonly string[] =>
@@ -119,20 +135,42 @@ export const emitComponentSpec = (
   // the check and the REAL schema rejects it. The case is still written
   // out, skipped, with the paths and check names in the comment.
   const unmodeled = unmodeledCheckPaths(ir);
+  // A length or row minimum too large to write a sample for (or a bound no
+  // sample fits): validValues falls short of it, so the round trip would
+  // fail for the same reason as the two above. See plan.unsampledPaths.
+  const unsampled = plan.unsampledPaths;
   const roundTripSkip =
-    submitSkip || degraded.length > 0 || unmodeled.length > 0;
+    submitSkip ||
+    degraded.length > 0 ||
+    unmodeled.length > 0 ||
+    unsampled.length > 0;
   const blankInvalidPaths = [...plan.requiredPaths, ...plan.arrayMinPaths];
   const hasBlankInvalid = blankInvalidPaths.length > 0;
+
+  // "Is there an error at this path" reads the error map's OWN keys. The
+  // map is a plain object, so `errors["toString"]` on a field named after
+  // an Object.prototype member (toString, constructor, valueOf) read the
+  // inherited function: `.toBeUndefined()` could never pass and
+  // `.toBeDefined()` passed without an error existing. The library removes
+  // a path's key when its error clears, so key presence is the fact.
+  // Object.keys rather than Object.hasOwn: a failure prints the paths that
+  // do carry errors, and the spec compiles under a pre-ES2022 `lib`.
+  const expectError = (errors: string, path: string): string =>
+    `expect(Object.keys(${errors})).toContain(${q(path)});`;
+  const expectNoError = (errors: string, path: string): string =>
+    `expect(Object.keys(${errors})).not.toContain(${q(path)});`;
 
   // One rejecting/passing probe at a path: the format and bound cases
   // share the shape, differing only in the title and the literals (format
   // samples are strings; bound samples are already source text so a
-  // number field gets a number).
+  // number field gets a number). `good` is undefined when the plan has no
+  // sample it can vouch for (the field carries a check the generator does
+  // not model): the probe then stops after the rejecting half.
   const probeCase = (
     title: string,
     path: string,
     bad: string,
-    good: string,
+    good: string | undefined,
   ): readonly string[] => [
     "",
     `  ${itLine(false)}(${q(title)}, async () => {`,
@@ -143,14 +181,22 @@ export const emitComponentSpec = (
           `    await form.validateFieldsAsync([${q(path)}]);`,
         ]
       : [`    fillAndBlurField(form, ${q(path)}, ${bad});`]),
-    `    expect(form.getState().errors[${q(path)}]).toBeDefined();`,
-    ...(asyncSchema
+    `    ${expectError("form.getState().errors", path)}`,
+    ...(good === undefined
       ? [
-          `    fillField(form, ${q(path)}, ${good});`,
-          `    await form.validateFieldsAsync([${q(path)}]);`,
+          "    // No passing sample: this field has a check the generator does not",
+          "    // model, so only the rejection is asserted. Fill a legal value and",
+          "    // assert the error clears if you want the other half.",
         ]
-      : [`    fillAndBlurField(form, ${q(path)}, ${good});`]),
-    `    expect(form.getState().errors[${q(path)}]).toBeUndefined();`,
+      : [
+          ...(asyncSchema
+            ? [
+                `    fillField(form, ${q(path)}, ${good});`,
+                `    await form.validateFieldsAsync([${q(path)}]);`,
+              ]
+            : [`    fillAndBlurField(form, ${q(path)}, ${good});`]),
+          `    ${expectNoError("form.getState().errors", path)}`,
+        ]),
     "  });",
   ];
 
@@ -170,8 +216,7 @@ export const emitComponentSpec = (
           `    expect(result.kind).toBe("invalid");`,
           `    if (result.kind === "invalid") {`,
           ...blankInvalidPaths.map(
-            (entry) =>
-              `      expect(result.errors[${q(entry.path)}]).toBeDefined();`,
+            (entry) => `      ${expectError("result.errors", entry.path)}`,
           ),
           "    }",
           "  });",
@@ -185,9 +230,11 @@ export const emitComponentSpec = (
       : []),
     ...(degraded.length > 0
       ? [
-          "  // Degraded field(s) in the schema: " +
-            degraded.map((site) => q(site.path)).join(", ") +
-            ".",
+          commentLine(
+            "Degraded field(s) in the schema: " +
+              degraded.map((site) => q(site.path)).join(", ") +
+              ".",
+          ),
           "  // Each stands in as a text field (see its TODO in the component), so",
           "  // validValues carries a string the real validator rejects. Replace",
           "  // the placeholder value(s) with a legal one, then delete the .skip.",
@@ -195,13 +242,27 @@ export const emitComponentSpec = (
       : []),
     ...(unmodeled.length > 0
       ? [
-          "  // Check(s) the generator does not model: " +
-            unmodeled
-              .map((site) => `${q(site.path)} (${site.checks.join(", ")})`)
-              .join(", ") +
-            ".",
+          commentLine(
+            "Check(s) the generator does not model: " +
+              unmodeled
+                .map((site) => `${q(site.path)} (${site.checks.join(", ")})`)
+                .join(", ") +
+              ".",
+          ),
           "  // validValues was built without them, so the real schema may reject",
           "  // it. Adjust the value(s) to satisfy each check, then delete the .skip.",
+        ]
+      : []),
+    ...(unsampled.length > 0
+      ? [
+          commentLine(
+            "Bound(s) validValues does not meet: " +
+              unsampled.map((path) => q(path)).join(", ") +
+              ".",
+          ),
+          "  // No sample was written out for them: a minimum length or row count",
+          "  // past what a spec file should hold, or a bound that is not a whole",
+          "  // number of zero or more. Supply a legal value, then delete the .skip.",
         ]
       : []),
     `  ${itLine(roundTripSkip)}("filled with valid values, submit resolves the parsed payload", async () => {`,
@@ -222,7 +283,7 @@ export const emitComponentSpec = (
         `${probeTitleLabel(check)} rejects a value that is not a valid ${check.format}`,
         check.path,
         q(check.bad),
-        q(check.good),
+        check.good === undefined ? undefined : q(check.good),
       ),
     ),
     ...plan.boundChecks.flatMap((check) =>
@@ -235,15 +296,22 @@ export const emitComponentSpec = (
     ),
   ];
 
+  // The render layer finds its control BY LABEL, so the format case runs on
+  // the one check the plan vouches a unique label for. Taking the first
+  // format check instead emitted screen.getByLabelText("Email") for a form
+  // with shipping.email and billing.email, which throws "Found multiple
+  // elements". No such check, no format render case.
+  const renderFormatChecks =
+    plan.renderFormatCheck === undefined ? [] : [plan.renderFormatCheck];
   const renderNeeded =
-    plan.firstInvalidLabel !== undefined || plan.formatChecks.length > 0;
+    plan.firstInvalidLabel !== undefined || renderFormatChecks.length > 0;
   const renderCases: readonly string[] = !renderNeeded
     ? []
     : [
         "",
         `describe(${q(`${formName}: wiring (render)`)}, () => {`,
         ...(skipRender && options.skipRenderReason !== undefined
-          ? [`  // ${options.skipRenderReason}`]
+          ? [commentLine(options.skipRenderReason)]
           : []),
         `  const renderForm = () =>`,
         renderWrapper === undefined
@@ -263,7 +331,7 @@ export const emitComponentSpec = (
               "    });",
               "  });",
             ]),
-        ...plan.formatChecks.slice(0, 1).flatMap((check) => [
+        ...renderFormatChecks.flatMap((check) => [
           "",
           `  ${itLine(skipRender)}("a rejected value reaches the control's error wiring", async () => {`,
           "    renderForm();",

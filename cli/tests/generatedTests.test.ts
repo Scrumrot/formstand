@@ -171,8 +171,10 @@ describe("probe titles stay unique", () => {
 describe("the component spec", () => {
   it("asserts presence at every blank-invalid path and round-trips schema.parse", () => {
     const code = spec();
-    expect(code).toContain(`expect(result.errors["email"]).toBeDefined();`);
-    expect(code).toContain(`expect(result.errors["quantity"]).toBeDefined();`);
+    // Own-key assertions since the December 2026 review (indexing the error
+    // map read Object.prototype for a field named toString).
+    expect(code).toContain(`expect(Object.keys(result.errors)).toContain("email");`);
+    expect(code).toContain(`expect(Object.keys(result.errors)).toContain("quantity");`);
     expect(code).toContain(
       "expect(result.data).toEqual(orderSchema.parse(validValues));",
     );

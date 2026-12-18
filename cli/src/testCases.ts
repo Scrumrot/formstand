@@ -3,8 +3,8 @@ import {
   type NamedField,
   type StringFormat,
 } from "./ir";
-import { isScalarSpec } from "./depth";
-import { propKey } from "./codegen";
+import { FORMSTAND_PATH_DEPTH, isScalarSpec, overDepthBudget } from "./depth";
+import { propKey, q } from "./codegen";
 
 // The generated-tests case IR (see cli/design/generated-tests.md): one
 // walk of the FieldSpec IR produces a plan every runner emits from. The
@@ -39,12 +39,17 @@ import { propKey } from "./codegen";
 
 export type RequiredCase = Readonly<{ path: string; label: string }>;
 
+// `good` is absent when the field carries a check the walker does not
+// model (see SharedSpecProps.unmodeledChecks): the passing sample is built
+// blind to that check, so asserting it is accepted is a claim the plan
+// cannot back. The rejecting half stays, a value the modeled bound or
+// format refuses is refused whatever else the field checks.
 export type FormatCase = Readonly<{
   path: string;
   label: string;
   format: StringFormat;
   bad: string;
-  good: string;
+  good?: string;
 }>;
 
 export type LabelFill = Readonly<{
@@ -59,12 +64,13 @@ export type LabelFill = Readonly<{
 // `good` is the field's valid sample. Both are SOURCE literals, a number
 // case fills the store with a number, a string case with a string, and
 // `reason` names the edge for the case title ("shorter than 3 characters").
+// `good` is absent under an unmodeled check, as on FormatCase.
 export type BoundCase = Readonly<{
   path: string;
   label: string;
   reason: string;
   bad: string;
-  good: string;
+  good?: string;
 }>;
 
 export type GeneratedTestPlan = Readonly<{
@@ -75,8 +81,20 @@ export type GeneratedTestPlan = Readonly<{
   arrayMinPaths: readonly RequiredCase[];
   formatChecks: readonly FormatCase[];
   boundChecks: readonly BoundCase[];
+  // The one format check the RENDER layer drives: the first whose label a
+  // single control carries. The case finds its control by label, and with
+  // shipping.email and billing.email both labeled "Email" the query threw
+  // "Found multiple elements" before any assertion ran. Undefined when no
+  // formatted field has a label of its own: no render case is emitted.
+  renderFormatCheck: FormatCase | undefined;
   // Source text of the valid-values literal (nested object).
   validValues: string;
+  // Paths whose length or row bound validValues does NOT satisfy, because
+  // no sample was built for it: a minimum past the sample caps, or a bound
+  // that is not a non-negative integer (see countable). The spec skips its
+  // round trip over them by name, as it does over degraded leaves. "*"
+  // marks an array row, "(root)" the schema itself.
+  unsampledPaths: readonly string[];
   // Text-shaped, label-reachable fills for the render/browser layers
   // (labels deduped: a repeated label is dropped rather than guessed at).
   labelFills: readonly LabelFill[];
@@ -106,10 +124,48 @@ type NumberSpec = Extract<FieldSpec, { kind: "number" }>;
 // keeps an address valid.
 const BASE_TEXT = "filled";
 
+// The longest string and the most array rows the plan writes into a spec.
+// A sample is SOURCE TEXT, so a bound is also a file size: `minLength:
+// 1e9` threw "Invalid string length" while the plan built a gigabyte
+// literal, and a row minimum that large would never finish. The caps sit
+// far above any bound a form field carries (a 65 535-character column
+// still gets its probe); past them the field gets no sample and no probe,
+// and its path is listed in unsampledPaths.
+const SAMPLE_LENGTH_CAP = 100_000;
+const SAMPLE_ROWS_CAP = 1_000;
+
+// A length or row bound a sample can be counted out for: a non-negative
+// integer within the cap. JSON Schema mode refuses the other shapes before
+// they get here, but zod constructs `z.string().max(-2)` without complaint,
+// and "x".repeat(-1) threw "Invalid count value: -1" out of the plan, so
+// the plan checks for itself. Undefined reads as "no usable bound".
+const countable = (bound: number | undefined, cap: number): number | undefined =>
+  bound !== undefined && Number.isInteger(bound) && bound >= 0 && bound <= cap
+    ? bound
+    : undefined;
+
+// Whether validValues fails this node's own length or row bound: a minimum
+// that is present but not countable (the sample falls short of it), or a
+// maximum that is negative or fractional (nothing built here fits it). A
+// maximum past the cap is fine, the short sample is inside it.
+const unsampled = (spec: FieldSpec): boolean => {
+  if (spec.kind !== "string" && spec.kind !== "array") return false;
+  if (spec.kind === "string" && spec.format !== undefined) return false;
+  const { minLength, maxLength } = spec.checks ?? {};
+  const cap = spec.kind === "string" ? SAMPLE_LENGTH_CAP : SAMPLE_ROWS_CAP;
+  return (
+    (minLength !== undefined && countable(minLength, cap) === undefined) ||
+    (maxLength !== undefined &&
+      countable(maxLength, Number.MAX_SAFE_INTEGER) === undefined)
+  );
+};
+
 const stringSample = (spec: StringSpec): string => {
   if (spec.format !== undefined) return FORMAT_SAMPLES[spec.format].good;
-  const min = spec.checks?.minLength ?? 0;
-  const max = spec.checks?.maxLength ?? Number.POSITIVE_INFINITY;
+  const min = countable(spec.checks?.minLength, SAMPLE_LENGTH_CAP) ?? 0;
+  const max =
+    countable(spec.checks?.maxLength, SAMPLE_LENGTH_CAP) ??
+    Number.POSITIVE_INFINITY;
   const length = Math.min(Math.max(BASE_TEXT.length, min), max);
   return length <= BASE_TEXT.length
     ? BASE_TEXT.slice(0, length)
@@ -168,16 +224,21 @@ const boundProbe = (
 ): Readonly<{ reason: string; bad: string }> | null => {
   if (spec.kind === "string") {
     if (spec.format !== undefined || spec.checks === undefined) return null;
-    const { minLength, maxLength } = spec.checks;
+    // Only a countable bound is probed (see countable): the probe writes a
+    // string one character past the edge, so the edge itself must be a
+    // length the plan can write. The maximum leaves room for that one
+    // extra character under the cap.
+    const minLength = countable(spec.checks.minLength, SAMPLE_LENGTH_CAP);
+    const maxLength = countable(spec.checks.maxLength, SAMPLE_LENGTH_CAP - 1);
     return minLength !== undefined && minLength > 0
       ? {
           reason: `shorter than ${minLength} character${minLength === 1 ? "" : "s"}`,
-          bad: JSON.stringify("x".repeat(minLength - 1)),
+          bad: q("x".repeat(minLength - 1)),
         }
       : maxLength !== undefined
         ? {
             reason: `longer than ${maxLength} character${maxLength === 1 ? "" : "s"}`,
-            bad: JSON.stringify("x".repeat(maxLength + 1)),
+            bad: q("x".repeat(maxLength + 1)),
           }
         : null;
   }
@@ -229,17 +290,19 @@ const validLiteral = (spec: FieldSpec, level: number): string => {
   const child = "  ".repeat(level + 1);
   switch (spec.kind) {
     case "string":
-      return JSON.stringify(stringSample(spec));
+      return q(stringSample(spec));
     case "number":
       return String(numberSample(spec));
     case "boolean":
       return "true";
     case "date":
       return `new Date("2026-01-02T00:00:00.000Z")`;
-    // JSON.stringify, like every other literal: an option carrying a quote
-    // or a backslash (z.enum(['say "hi"'])) interpolated raw broke the spec.
+    // Quoted like every other literal: an option carrying a quote or a
+    // backslash (z.enum(['say "hi"'])) interpolated raw broke the spec.
+    // codegen's q rather than a bare JSON.stringify, which leaves U+2028
+    // and U+2029 raw (see q).
     case "enum":
-      return JSON.stringify(spec.options[0] ?? "");
+      return q(spec.options[0] ?? "");
     case "object":
       return spec.fields.length === 0
         ? "{}"
@@ -254,8 +317,9 @@ const validLiteral = (spec: FieldSpec, level: number): string => {
     case "array": {
       // Empty is the safe valid guess unless a minimum demands rows; the
       // rows are the item's own valid literal, so a bounded row satisfies
-      // its own bounds too.
-      const rows = spec.checks?.minLength ?? 0;
+      // its own bounds too. A minimum the plan cannot count out (see
+      // countable) writes no rows; unsampledPaths names the array.
+      const rows = countable(spec.checks?.minLength, SAMPLE_ROWS_CAP) ?? 0;
       return rows === 0
         ? "[]"
         : `[${Array.from({ length: rows }, () => validLiteral(spec.item, level)).join(", ")}]`;
@@ -267,7 +331,7 @@ const validLiteral = (spec: FieldSpec, level: number): string => {
       if (first === undefined) return "{}";
       return [
         "{",
-        `${child}${propKey(spec.discriminant)}: ${JSON.stringify(first.tag)},`,
+        `${child}${propKey(spec.discriminant)}: ${q(first.tag)},`,
         ...first.fields.map(
           (field) =>
             `${child}${propKey(field.name)}: ${validLiteral(field.spec, level + 1)},`,
@@ -279,6 +343,41 @@ const validLiteral = (spec: FieldSpec, level: number): string => {
 };
 
 export const emitValidValues = (ir: FieldSpec): string => validLiteral(ir, 0);
+
+// Every node validLiteral wrote a sample for that fails its own length or
+// row bound (see unsampled), by path. The walk visits exactly what
+// validLiteral visits: an array's item whether or not rows were written,
+// and a union's FIRST variant, the one the literal materializes.
+const unsampledPathsOf = (
+  spec: FieldSpec,
+  segments: readonly string[],
+): readonly string[] => [
+  ...(unsampled(spec)
+    ? [segments.length === 0 ? "(root)" : segments.join(".")]
+    : []),
+  ...((): readonly string[] => {
+    // A subset on purpose: only the container kinds have children to
+    // visit, every scalar kind is a leaf judged above.
+    switch (spec.kind) {
+      case "object":
+        return spec.fields.flatMap((field) =>
+          unsampledPathsOf(field.spec, [...segments, field.name]),
+        );
+      case "array":
+        return unsampledPathsOf(spec.item, [...segments, "*"]);
+      case "tuple":
+        return spec.elements.flatMap((element, index) =>
+          unsampledPathsOf(element, [...segments, String(index)]),
+        );
+      case "union":
+        return (spec.variants[0]?.fields ?? []).flatMap((field) =>
+          unsampledPathsOf(field.spec, [...segments, field.name]),
+        );
+      default:
+        return [];
+    }
+  })(),
+];
 
 type WalkAcc = Readonly<{
   required: readonly RequiredCase[];
@@ -321,17 +420,29 @@ const labelCounts = (labels: readonly string[]): ReadonlyMap<string, number> =>
 
 const walkFields = (
   fields: readonly NamedField[],
-  prefix: string,
+  prefix: readonly string[],
+  // The run's typed-path budget in segments (--path-depth, default 9).
+  budget: number,
 ): WalkAcc =>
   fields.reduce((acc, field) => {
     // A dotted key has no binding at all (the emitters skip it), so it shows
     // no control; a degraded leaf renders its placeholder under the label
     // and counts for uniqueness but takes part in no case.
     if (field.name.includes(".")) return acc;
+    const segments = [...prefix, field.name];
+    // A field past the path-depth budget is a depth TODO in the component:
+    // nothing binds there and no control renders. The header always said
+    // such fields are skipped, but the walk never knew the budget, so a
+    // 10-segment leaf still got a probe (fillAndBlurField at a path outside
+    // the typed union, a type error in the spec) and a label query for a
+    // control that is not on screen. Same predicate the emitters decide
+    // with, so the plan and the component draw one boundary; a container
+    // over the budget takes its whole subtree with it.
+    if (overDepthBudget(field.spec, segments.length, budget)) return acc;
     if (field.spec.todo !== undefined) {
       return merge(acc, { ...EMPTY, labels: [field.label] });
     }
-    const path = prefix === "" ? field.name : `${prefix}.${field.name}`;
+    const path = segments.join(".");
     // The discriminant select carries the union's label; the first variant
     // is the one the blank form materializes, so its leaves are on screen.
     if (field.spec.kind === "union") {
@@ -342,7 +453,7 @@ const walkFields = (
       });
     }
     if (field.spec.kind === "object") {
-      const inner = walkFields(field.spec.fields, path);
+      const inner = walkFields(field.spec.fields, segments, budget);
       // An optional/nullable object starts undefined/null (emitInitialValues),
       // so a blank submit never reaches its members: zod does not check the
       // children of an absent parent. Listing them as blank-invalid would
@@ -368,6 +479,16 @@ const walkFields = (
       field.spec.kind === "string" || field.spec.kind === "number"
         ? boundProbe(field.spec)
         : null;
+    // The field's sample is built from the bounds and formats the IR
+    // carries, blind to any check it does not (a regex, a multipleOf, a
+    // refine). The round trip already skips over such a field, but the
+    // probes kept their accepting half: for z.string().min(3).regex(/^ABC/)
+    // the bound probe filled "filled" and asserted no error, and the
+    // generated test failed on its own schema. The rejecting half is still
+    // true (a two-character value is refused whatever the regex says), so
+    // it stays; only the claim that the sample passes is dropped.
+    const sampleTrusted =
+      field.spec.unmodeledChecks === undefined && !unsampled(field.spec);
     const bounds: readonly BoundCase[] =
       probe === null
         ? []
@@ -376,7 +497,7 @@ const walkFields = (
               path,
               label: field.label,
               ...probe,
-              good: validLiteral(field.spec, 0),
+              ...(sampleTrusted ? { good: validLiteral(field.spec, 0) } : {}),
             },
           ];
     const formats: readonly FormatCase[] =
@@ -386,16 +507,21 @@ const walkFields = (
               path,
               label: field.label,
               format: field.spec.format,
-              ...FORMAT_SAMPLES[field.spec.format],
+              bad: FORMAT_SAMPLES[field.spec.format].bad,
+              ...(sampleTrusted
+                ? { good: FORMAT_SAMPLES[field.spec.format].good }
+                : {}),
             },
           ]
         : [];
     // Label fills drive DOM change events, so only text-shaped controls
     // qualify (numbers type as text into the kit-agnostic inputs; enums
     // render selects and dates render pickers, store-level cases cover
-    // those).
-    const fills: readonly LabelFill[] =
-      field.spec.kind === "string"
+    // those). A fill is asserted NOT to flag its control, the same claim
+    // as a probe's accepting half, so an untrusted sample is not typed in.
+    const fills: readonly LabelFill[] = !sampleTrusted
+      ? []
+      : field.spec.kind === "string"
         ? [{ label: field.label, text: stringSample(field.spec) }]
         : field.spec.kind === "number"
           ? [{ label: field.label, text: String(numberSample(field.spec)) }]
@@ -410,8 +536,15 @@ const walkFields = (
     });
   }, EMPTY);
 
-export const collectTestPlan = (ir: FieldSpec): GeneratedTestPlan => {
-  const walked = ir.kind === "object" ? walkFields(ir.fields, "") : EMPTY;
+export const collectTestPlan = (
+  ir: FieldSpec,
+  // The run's typed-path budget (--path-depth): the caller passes the same
+  // number it hands the emitters, so a field the component degrades to a
+  // depth TODO is a field the spec does not address.
+  pathDepth: number = FORMSTAND_PATH_DEPTH,
+): GeneratedTestPlan => {
+  const walked =
+    ir.kind === "object" ? walkFields(ir.fields, [], pathDepth) : EMPTY;
   // The render/browser layers query by label, so a fill and the blank-submit
   // control must each be unambiguous among EVERY rendered label (see
   // WalkAcc.labels), not only among the fills or the blank-invalid set.
@@ -424,7 +557,9 @@ export const collectTestPlan = (ir: FieldSpec): GeneratedTestPlan => {
     arrayMinPaths: walked.arrayMin,
     formatChecks: walked.formats,
     boundChecks: walked.bounds,
+    renderFormatCheck: walked.formats.find((check) => unique(check.label)),
     validValues: emitValidValues(ir),
+    unsampledPaths: unsampledPathsOf(ir, []),
     labelFills: fills,
     firstInvalidLabel: firstInvalid?.label,
   };

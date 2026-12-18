@@ -75,9 +75,13 @@ describe("optional object seeding", () => {
       asyncSchema: false,
       optionsProps: [],
     });
-    expect(spec).toContain('expect(result.errors["contact.email"]).toBeDefined();');
-    expect(spec).not.toContain('result.errors["billing.');
-    expect(spec).not.toContain('result.errors["shipping.');
+    // Own-key assertions since the December 2026 review (indexing the error
+    // map read Object.prototype for a field named toString).
+    expect(spec).toContain(
+      'expect(Object.keys(result.errors)).toContain("contact.email");',
+    );
+    expect(spec).not.toContain('(result.errors)).toContain("billing.');
+    expect(spec).not.toContain('(result.errors)).toContain("shipping.');
     // The valid literal still fills the optional object (it parses).
     expect(plan.validValues).toContain("billing: {");
     const values: unknown = new Function(`return ${plan.validValues};`)();

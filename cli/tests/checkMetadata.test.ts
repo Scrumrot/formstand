@@ -306,8 +306,10 @@ describe("the generated-tests plan consumes checks", () => {
       asyncSchema: false,
       optionsProps: [],
     });
-    expect(source).toContain('expect(result.errors["tags"]).toBeDefined();');
-    expect(source).toContain('expect(result.errors["maybeTags"]).toBeDefined();');
+    // Own-key assertions since the December 2026 review (indexing the error
+    // map read Object.prototype for a field named toString).
+    expect(source).toContain('expect(Object.keys(result.errors)).toContain("tags");');
+    expect(source).toContain('expect(Object.keys(result.errors)).toContain("maybeTags");');
     expect(source).toContain('it("Name rejects a value shorter than 3 characters", async () => {');
     expect(source).toContain('fillAndBlurField(form, "name", "xx");');
     expect(source).toContain('fillAndBlurField(form, "name", "filled");');

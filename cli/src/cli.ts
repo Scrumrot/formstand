@@ -829,7 +829,9 @@ const buildTests = (
   if (componentRunner === undefined && !wantsPlaywright) {
     return { files: [] };
   }
-  const plan = collectTestPlan(args.ir);
+  // The plan draws the same path-depth boundary as the emitters: a field
+  // the component degrades to a depth TODO gets no case in either spec.
+  const plan = collectTestPlan(args.ir, pathDepthOf(options));
   const kitLike = options.ui.kit !== "plain";
   const renderWrapper = options.testsConfig?.renderWrapper;
   const skipRenderReason = options.live
