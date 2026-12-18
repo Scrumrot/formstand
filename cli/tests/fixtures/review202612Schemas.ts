@@ -312,6 +312,26 @@ export const nullableRowNestedSchema = z.object({
   groups: z.array(z.object({ tags: z.array(z.string()) }).nullable()),
 });
 
+// The same two levels down, with an optional item between the nullable
+// ones, so every site that indexes a field out of a row is crossed.
+export const nullableRowDeepSchema = z.object({
+  groups: z.array(
+    z
+      .object({
+        name: z.string(),
+        subs: z.array(
+          z
+            .object({
+              tags: z.array(z.string()),
+              cells: z.array(z.object({ label: z.string() }).nullable()),
+            })
+            .optional(),
+        ),
+      })
+      .nullable(),
+  ),
+});
+
 // E4. Rows the module layout bound past a narrowed --path-depth.
 export const depthObjectRowsSchema = z.object({
   items: z.array(z.object({ name: z.string() })),

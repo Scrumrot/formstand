@@ -2218,6 +2218,19 @@ const staticPrefix: PathPrefix = {
   valueTypeExpr: "",
 };
 
+// The type of ONE ROW of an array, as an expression a field can be indexed
+// out of. `itemTypeExpr` is the array's element type, which for
+// `z.array(z.object({...}).nullable())` (or an optional item) is
+// `{...} | null`: indexing a nested array's item out of it,
+//   NonNullable<({ tags: string[] } | null)["tags"]>[number]
+// is TS2339, "Property 'tags' does not exist". The rows a form renders are
+// the non-empty ones, so the empty branch is dropped before indexing. Only
+// for an item that has one: every other array's emitted type is unchanged.
+export const rowTypeExpr = (itemTypeExpr: string, item: FieldSpec): string =>
+  item.optional || item.nullable
+    ? `NonNullable<${itemTypeExpr}>`
+    : itemTypeExpr;
+
 const extendPrefix = (prefix: PathPrefix, name: string): PathPrefix => ({
   dynamic: prefix.dynamic,
   text: `${prefix.text}${prefix.dynamic ? templateEscape(name) : name}.`,
@@ -2924,7 +2937,7 @@ const arraySectionLines = (
     dynamic: true,
     text: `${templateEscape(entry.path)}.\${index}.`,
     holes: [],
-    valueTypeExpr: entry.itemTypeExpr,
+    valueTypeExpr: rowTypeExpr(entry.itemTypeExpr, entry.item),
   };
   // A scalar item binds one control per row; an object item lays its fields
   // out inline (nested arrays among them extract into child components); a
@@ -3296,7 +3309,14 @@ export const variantArraysBindLeaves = (
             variantLeavesOf(field, count, budget).some(
               (leaf) =>
                 leaf.kind === "array" &&
-                rowsBind(leaf.spec.item, count + 1 + leaf.name.split(".").length + 1),
+                // The row path: the union's own segments (`count`), the
+                // array's relative name, and the row index. One segment too
+                // many was counted here, so a variant array whose rows sit
+                // exactly AT the budget (`pay.tags.${index}` at
+                // --path-depth 3) bound its row leaf with useVariantField
+                // (emitVariantRowComponent counts the real path) while this
+                // gate, and with it the import, said nothing binds.
+                rowsBind(leaf.spec.item, count + leaf.name.split(".").length + 1),
             ),
         ),
       );
@@ -3712,7 +3732,7 @@ const emitRowsComponent = (
     dynamic: true,
     text: `${listTemplate}.\${index}.`,
     holes: args.holes,
-    valueTypeExpr: resolvedItemTypeExpr,
+    valueTypeExpr: rowTypeExpr(resolvedItemTypeExpr, item),
   };
   // Same budget rule as arraySectionLines: a row binds one segment past the
   // (already-validated) list template, and an over-budget row's advice is

@@ -61,6 +61,7 @@ import {
   propKey,
   q,
   reactImportLines,
+  rowTypeExpr,
   shadcnAdapterSection,
   shiftLines,
   spanCellFor,
@@ -2273,9 +2274,32 @@ const hooksFile = (
   // element is scalar, this gate mirrors that import rule exactly. Tuples
   // missing here shipped a tuple-only root whose sections imported a hook
   // the hooks file never exported.
+  //
+  // An OBJECT section binds a tuple anywhere in its tree in the section
+  // component itself (see objectSectionFile's staticContainers) and imports
+  // the field hook whenever it holds one. The gate looked at tuple sections
+  // only, so `geo: z.object({ coords: z.tuple([...]) })` as the schema's
+  // only leaves shipped a GeoSection importing a field hook that this file
+  // did not export. The walk is staticContainers' own: addressable keys,
+  // inside the depth budget, through objects.
+  const holdsStaticTuple = (
+    fields: readonly NamedField[],
+    count: number,
+  ): boolean =>
+    fields.some(
+      (field) =>
+        !isUnaddressable(field.name) &&
+        !overDepthBudget(field.spec, count + 1, budget) &&
+        (field.spec.kind === "tuple" ||
+          (field.spec.kind === "object" &&
+            holdsStaticTuple(field.spec.fields, count + 1))),
+    );
   const hasTupleBindings = plan.sections.some(
     (section) =>
-      section.spec.kind === "tuple" && section.spec.elements.some(isScalarSpec),
+      (section.spec.kind === "tuple" &&
+        section.spec.elements.some(isScalarSpec)) ||
+      (section.spec.kind === "object" &&
+        holdsStaticTuple(section.spec.fields, 1)),
   );
   const hasFields =
     plan.fields.length > 0 || hasArrays || hasUnions || hasTupleBindings;
@@ -2639,6 +2663,9 @@ const arrayNestedEntries = (
   sectionKey: string,
   sectionStem: string,
   itemFields: readonly NamedField[],
+  // The type of one section row, already narrowed past an empty row item
+  // (see codegen's rowTypeExpr).
+  rowType: string,
 ): readonly NestedArrayEntry[] =>
   itemFields
     .flatMap((field) =>
@@ -2668,7 +2695,7 @@ const arrayNestedEntries = (
               listArg: `\`${templateBase}\``,
               templateBase,
               commentBase: `${sectionKey}.$\{p0}.${field.name}`,
-              itemTypeExpr: `NonNullable<NonNullable<${naming.valuesType}[${q(sectionKey)}]>[number][${q(field.name)}]>[number]`,
+              itemTypeExpr: `NonNullable<${rowType}[${q(field.name)}]>[number]`,
               holes: ["p0"],
               layout,
             },
@@ -3649,7 +3676,14 @@ const nestedArrayComponents = (
               field.name,
               field.label,
               field.spec.item,
-              `NonNullable<(${entry.itemTypeExpr})[${q(field.name)}]>[number]`,
+              // A nullable or optional row item is narrowed before the
+              // field is indexed out of it (see codegen's rowTypeExpr); the
+              // parenthesised form every other row emits is kept as it was.
+              `NonNullable<${
+                entry.item.optional || entry.item.nullable
+                  ? rowTypeExpr(entry.itemTypeExpr, entry.item)
+                  : `(${entry.itemTypeExpr})`
+              }[${q(field.name)}]>[number]`,
               field.spec.override?.layout,
             );
             return {
@@ -4436,6 +4470,65 @@ const tupleSectionFile = (
   };
 };
 
+// The section of a root tuple or union that the typed-path budget leaves no
+// room to bind. Both bind one segment past their own path (a tuple's
+// positions, a union's discriminant), so at --path-depth 1 a root one fits
+// nothing: the tuple and union builders bound `coords.0` and `pay.kind`
+// anyway, which the form's FieldPath no longer offers ("No overload matches
+// this call"), and the kit sections imported builders from an adapter file
+// the usage walk had not emitted. The section keeps its file, heading and
+// flags, so the form body and index.ts are the same shape at every budget,
+// and its body is the depth TODO the single-file layout leaves for it.
+const depthSectionFile = (
+  ui: ModuleUi,
+  visual: VisualOptions,
+  naming: Naming,
+  section: SectionPlan,
+  budget: number,
+  muiVersion: MuiVersion = DEFAULT_MUI_VERSION,
+): ModuleFile => {
+  const propsType = `${section.componentName}Props`;
+  const hookName = `use${section.componentName}`;
+  // The vertical shell at any column count: the body is one comment, and a
+  // grid container has no cell to put it in (the union section's rule).
+  const shellVisual: VisualOptions =
+    containerCellTags(ui, visual.columns) !== undefined
+      ? { ...visual, columns: 1 }
+      : visual;
+  return {
+    path: `sections/${section.componentName}.tsx`,
+    content: [
+      HEADER,
+      ...mergeImports(objectSectionImports(ui, shellVisual)),
+      `import { ${naming.hook("IsDirty")}, ${naming.hook("IsValid")} } from "../hooks";`,
+      "",
+      `export type ${propsType} = Readonly<{ heading?: string }>;`,
+      "",
+      "// The section hook is the path-scoped flags: dirty/valid for this",
+      "// subtree only, as boolean-only subscriptions.",
+      `export const ${hookName} = () => ({`,
+      `  dirty: ${naming.hook("IsDirty")}(${q(section.key)}),`,
+      `  valid: ${naming.hook("IsValid")}(${q(section.key)}),`,
+      "});",
+      "",
+      `export const ${section.componentName} = ({`,
+      `  heading = ${q(section.label)},`,
+      `}: ${propsType}) => {`,
+      `  const { dirty, valid } = ${hookName}();`,
+      "  return (",
+      ...objectShell(
+        ui,
+        shellVisual,
+        [depthTodoLine(section.key, "      ", budget)],
+        muiVersion,
+      ),
+      "  );",
+      "};",
+      "",
+    ].join("\n"),
+  };
+};
+
 const arraySectionFile = (
   ui: ModuleUi,
   visual: VisualOptions,
@@ -4466,10 +4559,31 @@ const arraySectionFile = (
       : undefined;
   const table = columns === undefined ? undefined : tableShell(ui);
   const cell = kitCell(ui, muiVersion);
+  // The typed-path budget, judged here as the nested rows judge it (see
+  // nestedArrayComponents). A row sits one segment past the list
+  // (`items.${index}`) and a row object's fields one further. This builder
+  // never asked, so under a narrowed --path-depth it bound paths the form's
+  // FieldPath no longer offers: `items.${index}.name` at --path-depth 2 and
+  // `tags.${index}` at --path-depth 1 were "No overload matches this call",
+  // and the kit sections imported builders from an adapter file that the
+  // usage walk (which does honour the budget) had not emitted. At the
+  // default budget of 9 nothing in a top-level array section is that deep,
+  // so the default output is unchanged.
+  const rowSegments = pathSegmentCount(section.key) + 1;
+  const fieldOverBudget = (field: NamedField): boolean =>
+    overDepthBudget(field.spec, rowSegments + 1, budget);
+  // A non-object item binds the row path itself (a scalar), or needs room
+  // past it (a tuple's positions, a union's discriminant, an inner list).
+  const rowOverBudget =
+    spec.item.kind !== "object" &&
+    overDepthBudget(spec.item, rowSegments, budget);
   const itemLeaves =
     spec.item.kind === "object"
       ? spec.item.fields.filter(
-          (field) => !isUnaddressable(field.name) && isScalarSpec(field.spec),
+          (field) =>
+            !isUnaddressable(field.name) &&
+            isScalarSpec(field.spec) &&
+            !fieldOverBudget(field),
         )
       : [];
 
@@ -4480,7 +4594,15 @@ const arraySectionFile = (
     naming,
     section.key,
     sectionStem,
-    spec.item.kind === "object" ? spec.item.fields : [],
+    // An array past the budget gets no Rows pair (its hooks could not be
+    // typed); the row body leaves the depth TODO in its place.
+    spec.item.kind === "object"
+      ? spec.item.fields.filter((field) => !fieldOverBudget(field))
+      : [],
+    rowTypeExpr(
+      `NonNullable<${naming.valuesType}[${q(section.key)}]>[number]`,
+      spec.item,
+    ),
   );
   const nestedByKey = new Map(nested.map((entry) => [entry.key, entry]));
   const nestedUsed = new Set<string>(nested.map((entry) => entry.stem));
@@ -4492,7 +4614,7 @@ const arraySectionFile = (
   // the inner array extracts to its own recursive Row/Rows pair, threaded the
   // section row's index as p0. (Object-item nested arrays are handled above.)
   const arrayItemEntry: NestedArrayEntry | undefined =
-    spec.item.kind === "array"
+    spec.item.kind === "array" && !rowOverBudget
       ? ((): NestedArrayEntry => {
           const base = `${sectionStem}Item`;
           const stem = `${base}${identifierSuffix(base, nestedUsed)}`;
@@ -4560,6 +4682,22 @@ const arraySectionFile = (
               specs: [],
             };
           }
+          // Every field of a row sits one segment past the row path; past
+          // the budget nothing binds, whatever the field's kind, so all of
+          // them leave the same depth TODO (as a nested row's fields do).
+          if (fieldOverBudget(field)) {
+            return {
+              bindings: [],
+              body: [
+                depthTodoLine(
+                  `${section.key}.$\{index}.${field.name}`,
+                  "      ",
+                  budget,
+                ),
+              ],
+              specs: [],
+            };
+          }
           if (field.spec.kind === "array") {
             const entry = nestedByKey.get(field.name);
             return {
@@ -4612,7 +4750,10 @@ const arraySectionFile = (
       : [];
   const itemExtras = itemExtraPieces.flatMap((piece) => piece.body);
 
-  const scalarItem = isScalarSpec(spec.item);
+  // False for a scalar item past the budget too: such a row binds nothing
+  // and renders the depth TODO (see rowBody), so every "the row is one
+  // scalar control" branch below must skip it.
+  const scalarItem = isScalarSpec(spec.item) && !rowOverBudget;
 
   // A union ITEM binds its row the way a static union section does, but on
   // the ROW-INDEXED path (typed since formstand 0.16): the discriminant and
@@ -4624,7 +4765,9 @@ const arraySectionFile = (
   // its positions at static sub-indices of the row path. Both through the
   // shared row-container pieces, allocated against the row's own scope.
   const containerRow: RowContainerPieces | undefined =
-    spec.item.kind === "union"
+    rowOverBudget
+      ? undefined
+      : spec.item.kind === "union"
       ? rowUnionPieces(
           ui,
           naming,
@@ -4679,8 +4822,12 @@ const arraySectionFile = (
           ]
         : (containerRow?.bindings ?? []);
 
-  const rowBody =
-    spec.item.kind === "object"
+  const rowBody = rowOverBudget
+    ? // The list hook still binds (the list path is inside the budget), so
+      // rows can be added and removed; each row's content is left to the
+      // reader, with the advice every depth TODO carries.
+      [depthTodoLine(`${section.key}.$\{index}`, "      ", budget)]
+    : spec.item.kind === "object"
       ? [
           ...rowVars.flatMap(({ field, varName }) =>
             leafControl(
@@ -5534,7 +5681,22 @@ export const emitModuleForm = (
             )
           : section.spec.kind === "array"
             ? arraySectionFile(ui, visual, naming, section, budget, options.muiVersion)
-            : section.spec.kind === "tuple"
+            : // What is left is a root tuple or union (see depthSectionFile
+              // for the one budget that leaves either nothing to bind).
+              overDepthBudget(
+                  section.spec,
+                  pathSegmentCount(section.key),
+                  budget,
+                )
+              ? depthSectionFile(
+                  ui,
+                  visual,
+                  naming,
+                  section,
+                  budget,
+                  options.muiVersion,
+                )
+              : section.spec.kind === "tuple"
               ? tupleSectionFile(ui, visual, naming, section, options.muiVersion)
               : unionSectionFile(
                   ui,
