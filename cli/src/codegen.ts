@@ -551,9 +551,21 @@ const defaultLiteral = (spec: ScalarSpec): string | undefined => {
 
 const blankLeaf = (spec: ScalarSpec): BlankLeaf => {
   // A captured default is a legal value of the base type, and a defaulted
-  // field's z.input is optional anyway, the literal always satisfies input.
+  // field's z.input is optional anyway, so the literal satisfies input, with
+  // one exception: an enum backed by a TypeScript enum. Its z.input is the
+  // enum TYPE, and the default is emitted as the member's VALUE (`"admin"`,
+  // the file cannot name `Role.Admin` without importing the enum), which
+  // TypeScript does not assign to it:
+  //   const initialValues: FormValues = { role: "admin" }  // TS2322
+  // The value is right at run time, so the seed stays and the draft takes
+  // the as-unknown-as cast instead of the checked annotation.
   const dflt = defaultLiteral(spec);
-  if (dflt !== undefined) return { expr: dflt, satisfiesInput: true };
+  if (dflt !== undefined) {
+    return {
+      expr: dflt,
+      satisfiesInput: !(spec.kind === "enum" && spec.tsEnum === true),
+    };
+  }
   switch (spec.kind) {
     case "string":
       return spec.nullable
@@ -610,9 +622,18 @@ export const emitInitialValues = (spec: FieldSpec, level = 0): string => {
     }
     case "array":
       return "[]";
-    // A tuple is fixed-arity: materialize every position's blank so each
-    // element is addressable at its static index.
+    // A REQUIRED tuple is fixed-arity: materialize every position's blank so
+    // each element is addressable at its static index. An optional/nullable
+    // tuple starts EMPTY, like an optional object or union: seeding
+    // `["", undefined]` into `z.tuple([z.string().min(1), z.number()])
+    // .optional()` made a blank form fail validation at coords.0 and
+    // coords.1 on a field the schema calls optional, and seeding `["", ""]`
+    // into a nullable pair submitted a phantom pair where null was meant.
+    // The positions stay addressable: the library reads the tuple from the
+    // schema and creates the array on the first write to `coords.0`.
     case "tuple":
+      if (spec.optional) return "undefined";
+      if (spec.nullable) return "null";
       return `[${spec.elements.map((el) => emitInitialValues(el, level)).join(", ")}]`;
     // A REQUIRED union starts as its first variant, concretely shaped: the
     // discriminant set to that variant's tag, its fields blank. An
@@ -651,10 +672,14 @@ export const blankNeedsCast = (spec: FieldSpec): boolean => {
         : spec.fields.some((field) => blankNeedsCast(field.spec));
     case "array":
       return false;
-    // A tuple materializes every element's blank, so any element that can't
-    // start legal (a required number/date/enum) forces the cast.
+    // A required tuple materializes every element's blank, so any element
+    // that can't start legal (a required number/date/enum) forces the cast.
+    // An optional/nullable tuple starts undefined/null, which satisfies its
+    // input type whatever its elements would have needed.
     case "tuple":
-      return spec.elements.some((el) => blankNeedsCast(el));
+      return spec.optional || spec.nullable
+        ? false
+        : spec.elements.some((el) => blankNeedsCast(el));
     // The blank draft materializes the first variant only, so its fields
     // decide the cast (the discriminant is a plain string literal). An
     // optional/nullable union starts undefined/null, which genuinely
