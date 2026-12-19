@@ -1,5 +1,130 @@
 # Changelog
 
+## formstand-cli Unreleased
+
+### Fixed
+
+Found by the same outside edge-case review as formstand 0.26.6. Each was
+reproduced before it was changed, and each has a test that fails without
+its fix. Output for a schema that generated and compiled before is
+unchanged, apart from the cases under "Changed output" below.
+
+Generated code that did not compile:
+
+- A schema whose only text field is a textarea (`fields[path].as:
+  "textarea"`) emitted its control without the imports it uses, in every
+  kit, and the module layout skipped the adapter file.
+- A table with a degraded column (a `z.record`, say) cast its cell binding
+  to `UseFieldReturn` without importing the type in the plain kit.
+- Keys that are not an ASCII word: a key with no ASCII letter (`名前`,
+  `!!!`, an emoji) produced names such as `const Array` or `const 2Row`
+  and an empty label. Casing now keeps the letters of every script, and a
+  key with no letter or digit at all is named `Unnamed` and labelled with
+  the key itself.
+- A row or variant field named `undefined`, `arguments` or `eval` was
+  declared under that name. It now takes a trailing underscore, as a
+  reserved word does.
+- A schema exported as `form` (or another name the component declares)
+  collided with the component's own const. It is imported under an alias.
+- A union keyed like a component local, two unions whose keys case to one
+  stem, and a variant field named `valid`, `dirty` or `heading` in the
+  module layout each declared a name twice.
+- A `.default()` on a `z.enum` backed by a TypeScript enum was seeded as the
+  member's value under a checked annotation (TS2322). The draft takes the
+  cast instead.
+- A union whose variants hold only objects or tuples called
+  `useVariantField` without importing it, and the module layout's
+  `hooks.ts` did not export it.
+- A schema whose only array sits inside a union variant used the kit's
+  heading, error text and buttons without importing them, in all five kits.
+- One field name with a different kind of value from variant to variant
+  (`value: string` in one, `value: number` in another) bound one hook typed
+  as both and spread it into a text control. Each kind now gets its own
+  binding and its own control.
+- Module layout: `hooks.ts` left out the tuple hook when the tuple sat
+  inside an object section; an array of nullable or optional object rows
+  indexed a nested field out of `T | null`; and with a narrowed
+  `--path-depth`, array sections and root tuples and unions bound paths
+  past the budget instead of leaving the depth TODO.
+- Single file: a variant array whose rows sit exactly at the path-depth
+  budget called `useVariantField` without importing it.
+
+Schemas read wrongly:
+
+- zod: `.nonoptional().optional()` and `.nonoptional().default(x)` came out
+  required. `z.literal([])`, `z.union([])` and
+  `z.discriminatedUnion(key, [])` became a select with no option; each is a
+  TODO now.
+- Types: a built-in class (`RegExp`, `Set`, `Uint8Array`, `File`) was
+  expanded into its members as form fields, and `[Symbol.iterator]`
+  members became schema keys. A tuple with a rest element
+  (`[string, ...number[]]`) lost the rest without a word. A discriminated
+  union that contains itself ran to the depth limit (a 687 kB schema for a
+  two-branch type); it is a "recursive type" TODO at the first repeat.
+- JSON Schema: `nullable: true` beside `oneOf` or `anyOf` was dropped; an
+  empty `oneOf` or `anyOf` became `z.enum([])`; `allOf` around a `$ref` to
+  an untyped enum became `z.object({})`; a `$ref` array index such as
+  `01`, `1e0` or an empty segment resolved to an item; a negative or
+  fractional `minLength`, `maxLength`, `minItems` or `maxItems` was emitted
+  as written.
+
+Generated tests (`--tests`):
+
+- Text from the schema could leave its comment and run as code in the
+  generated spec: a JSON Schema `format` holding a line break, or a
+  property name holding U+2028 or U+2029. Every comment line and every
+  string literal in a spec is now escaped against all four line
+  terminators.
+- A field past `--path-depth` (a depth TODO in the component) still got
+  test cases, which did not typecheck.
+- Two fields with the same label (`shipping.email`, `billing.email`) made
+  the render case's label query throw. The case runs on a field whose
+  label is unique, or not at all.
+- A field with a check the generator does not model (a regex beside a
+  length bound, the far side of a `.pipe()`) was asserted to accept the
+  sample value. The rejecting half of the case stays; the accepting half
+  is a comment.
+- A field named `toString`, `constructor` or `valueOf` read the inherited
+  member off the error map, so its assertions could not fail or could not
+  pass. Assertions read the map's own keys.
+- A negative length bound (`z.string().max(-2)`) or a huge one
+  (`minLength: 1e9`) crashed the run without naming a field.
+
+Command line:
+
+- `--columns toString`, a config file saying the same, and an input file
+  named `toString` or `constructor` were read through inherited members.
+- `--watch` exited on the first save that did not parse. It reports the
+  error and keeps watching.
+- `--wizard --json` started the interactive wizard under a caller that
+  asked for JSON. It is refused, as a JSON document.
+- The wizard accepted a lowercase component name, asked every remaining
+  question, and then failed on the command it had composed. It asks again.
+
+### Changed output
+
+For schemas that compiled before:
+
+- An optional or nullable tuple starts `undefined` or `null`, like an
+  optional object, where it used to start filled with blanks that failed
+  validation on a field the schema calls optional. The first write to a
+  position creates the array.
+- Single file: a dotted key shared by every variant of a union was bound as
+  a path (`pay.a.b` walks `pay`, `a`, `b`). It gets the dotted-key TODO the
+  module layout already emitted.
+- Labels and identifiers for keys with non-ASCII letters keep those
+  letters.
+- The round trip in a generated spec is skipped, with the path named, for
+  a field behind a `.pipe()` whose far side validates.
+
+### Known limit
+
+- A TypeScript enum whose member names equal their values
+  (`enum Status { Active = "Active" }`) is the same object at run time as
+  `z.enum(["Active"])`, so the generator cannot tell them apart and the
+  plain single-file output does not compile for it. The reference page has
+  the workaround.
+
 ## 0.26.6 — 2026-12-18
 
 ### Fixed
