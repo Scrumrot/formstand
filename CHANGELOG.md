@@ -1,6 +1,6 @@
 # Changelog
 
-## formstand-cli Unreleased
+## formstand-cli 0.26.1 — 2026-12-18
 
 ### Fixed
 
