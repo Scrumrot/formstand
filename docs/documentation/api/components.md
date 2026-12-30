@@ -40,11 +40,11 @@ The rules the built-in bindings follow are exported alongside them, so adapters 
 
 The date pair is the reason a `DateField` value is a **calendar date** rather than an instant. `parseDateText` builds local midnight, because `new Date("2026-06-01")` is UTC midnight and reads back as May 31 anywhere west of Greenwich. Any adapter binding a date picker should go through these two rather than `toISOString()`.
 
-## `useNumberInput(field)`
+## `useNumberInput(field, options?)`
 
 The text-preserving number binding behind `NumberField`, exported for custom number inputs and UI-kit adapters. It takes a `UseFieldReturn<number | null | undefined>` and returns a `NumberInputBinding` (`name`, `value`, `inputMode: "decimal"`, `aria-invalid`, `onChange`, `onBlur`) to spread onto an `<input type="text">`.
 
-Raw text stays in local state while it doesn't parse, so partial entries like `-`, `1.`, and `85000.` stay visible. Keystrokes that do parse push the number to the form, blur snaps the display back to the canonical value, and an external form-value change while editing resets the local text. A naive controlled `value={String(n)}` input eats the `.` of `85000.50` and the `-` of `-5` as they are typed; this hook is the fix. The stateless `numberInputProps` builder above stays the right choice for `type="number"` inputs, where the browser holds partial entries itself.
+Partial entries like `-`, `1.`, and `85000.` stay visible. Keystrokes that parse push the number to the form, blur snaps a parsed entry to its canonical form, and an external form-value change while editing resets the text. Text that is not a number is recorded on the form (`setUnreadable`): it survives blur, the field is invalid while it stands, and `submit` is refused. Its message is the schema's own for that text; `options.invalidMessage` replaces it. A naive controlled `value={String(n)}` input eats the `.` of `85000.50` and the `-` of `-5` as they are typed; this hook is the fix. The stateless `numberInputProps` builder above stays the right choice for `type="number"` inputs, where the browser holds partial entries itself.
 
 ## `focusFirstError(errors, root?)`
 

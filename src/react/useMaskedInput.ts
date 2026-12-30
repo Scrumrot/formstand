@@ -1,16 +1,17 @@
 import { type ChangeEvent, useState } from "react";
 import type { UseFieldReturn } from "./useField";
 import { hasFieldError } from "./inputProps";
+import { useUnreadableText } from "./useUnreadableText";
 
 // The raw-text editing pattern behind NumberField/useNumberInput,
 // generalized to ANY parsed-and-formatted value: phone numbers, currency,
 // percentages, locale-formatted anything. A naive controlled input
 // re-renders the canonical format on every keystroke, which eats the
 // separators and partial entries the user is mid-way through typing. This
-// hook keeps the raw text locally while editing, pushes PARSED values to
-// the form as soon as a keystroke parses, and snaps the display back to
-// the canonical format on blur — so the form always holds a real value
-// while the input stays typeable.
+// hook keeps the raw text while editing, pushes PARSED values to the form as
+// soon as a keystroke parses, and snaps a parsed entry to the canonical
+// format on blur — so the form always holds a real value while the input
+// stays typeable. Text that does not parse stays put and blocks submit.
 
 export type MaskedParse<TValue> =
   // A complete value — pushed to the form immediately.
@@ -18,9 +19,10 @@ export type MaskedParse<TValue> =
   // Nothing entered — the field's emptyValue is pushed (null/undefined
   // per the schema, same rule as the number and date bindings).
   | Readonly<{ kind: "empty" }>
-  // A partial or unparseable entry — kept as local text, the form value
-  // untouched (matching useNumberInput's deliberate semantics).
-  | Readonly<{ kind: "invalid" }>;
+  // A partial or unparseable entry — kept visible, the form value
+  // untouched, and the field invalid until it parses (matching
+  // useNumberInput). `message` replaces the schema's own words for it.
+  | Readonly<{ kind: "invalid"; message?: string }>;
 
 export type MaskedInputOptions<TValue> = Readonly<{
   // The single rule for turning user-typed text into a field value.
@@ -53,6 +55,7 @@ export const useMaskedInput = <TValue>(
   field: UseFieldReturn<TValue>,
   options: MaskedInputOptions<NonNullable<TValue>>,
 ): MaskedInputBinding => {
+  const unreadable = useUnreadableText(field);
   const [edit, setEdit] = useState<MaskedEditState<TValue>>({
     raw: null,
     pushed: undefined,
@@ -69,6 +72,7 @@ export const useMaskedInput = <TValue>(
   return {
     name: field.path,
     value:
+      unreadable.text ??
       raw ??
       (field.value === undefined || field.value === null
         ? ""
@@ -79,6 +83,7 @@ export const useMaskedInput = <TValue>(
       const parsed = options.parse(text);
       switch (parsed.kind) {
         case "value":
+          unreadable.release();
           setEdit({ raw: text, pushed: parsed.value });
           field.setValue(parsed.value);
           return;
@@ -103,14 +108,18 @@ export const useMaskedInput = <TValue>(
           const empty = (
             field.clearable || !isStringField ? field.emptyValue : ""
           ) as TValue;
+          unreadable.release();
           setEdit({ raw: text, pushed: empty });
           field.setValue(empty);
           return;
         }
         case "invalid":
-          // Partial entry: keep the text, remember the untouched form
-          // value so it doesn't read as an external change.
-          setEdit({ raw: text, pushed: field.value });
+          // As in useNumberInput: the form keeps the text where it can.
+          setEdit(
+            unreadable.hold(text, parsed.message)
+              ? { raw: null, pushed: undefined }
+              : { raw: text, pushed: field.value },
+          );
           return;
       }
     },

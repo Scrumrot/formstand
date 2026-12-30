@@ -13,9 +13,9 @@ import type {
   PathDepth,
 } from "../core/fieldPath";
 import { entryAt, flagAt } from "../core/maps";
-import { shouldValidateOn } from "../core/mode";
+import { type ValidationTrigger, shouldValidateOn } from "../core/mode";
 import { getAtPath } from "../core/path";
-import type { FormState } from "../core/types";
+import type { FormState, UnreadableInput } from "../core/types";
 import {
   type FieldValidationResult,
   type SettledFieldValidationResult,
@@ -46,6 +46,9 @@ export type FieldFormApi = Readonly<{
   // would carry a promise that never runs. Custom implementations were
   // always expected to resolve settled; the type now says so.
   validateFieldAsync(path: string): Promise<SettledFieldValidationResult>;
+  // Optional (see the structural contracts rule): without it, number and
+  // masked inputs keep unreadable text to themselves and drop it on blur.
+  setUnreadable?(path: string, input: UnreadableInput | null): () => void;
 }>;
 
 export type FieldPathArg<TValues> =
@@ -84,6 +87,15 @@ export type UseFieldReturn<TValue> = Readonly<{
   touched: boolean;
   dirty: boolean;
   isValidating: boolean;
+  // Text a bound input shows here that did not read as a value, while it
+  // stands. The field is invalid until it is corrected or released.
+  unreadable?: UnreadableInput | undefined;
+  // For inputs that parse text themselves (useNumberInput and useMaskedInput
+  // call it for you): record such text, or null once it reads. Returns a
+  // release for this one entry. Absent on a form without support for it.
+  setUnreadable?:
+    | ((input: UnreadableInput | null) => () => void)
+    | undefined;
   setValue: (value: TValue) => void;
   setTouched: (touched?: boolean) => void;
   // A single string is shorthand for a one-element array (like form.setError).
@@ -103,6 +115,7 @@ type FieldSlice<TValue> = Readonly<{
   touched: boolean;
   dirty: boolean;
   isValidating: boolean;
+  unreadable: UnreadableInput | undefined;
   // The field's schema for introspection, resolved against the live values
   // (see fieldSchemaForIntrospection), or null without a schema.
   schema: z.ZodType | null;
@@ -204,6 +217,10 @@ export function useField<TValue = unknown>(
         touched: flagAt(state.touched, p),
         dirty: isFieldDirty(value, initialValue),
         isValidating: flagAt(state.isValidating, p),
+        unreadable:
+          state.unreadable === undefined
+            ? undefined
+            : entryAt(state.unreadable, p),
         // Resolved inside the selector so a discriminant change re-reads
         // the ACTIVE variant's wrapper for a key the variants share; the
         // schema node is a stable reference, so the shallow compare holds.
@@ -378,18 +395,33 @@ export function useField<TValue = unknown>(
     [form, path],
   );
 
+  const setUnreadable = useMemo(
+    () =>
+      form.setUnreadable === undefined
+        ? undefined
+        : (input: UnreadableInput | null) =>
+            form.setUnreadable?.(path, input) ?? (() => undefined),
+    [form, path],
+  );
+
   const onBlur = useCallback(() => {
     form.setTouched(path, true);
     const state = form.store.getState();
-    if (
+    const due = (trigger: ValidationTrigger): boolean =>
       shouldValidateOn(
-        "blur",
+        trigger,
         state.mode,
         state.reValidateMode,
         state.submitCount > 0,
         true,
-      )
-    ) {
+      );
+    // Unreadable text writes no value, so a form that validates on change
+    // has not judged it yet; judging it per keystroke would flag the "-" of
+    // a "-5" being typed. Leaving the field is when that change is due.
+    const unreadable =
+      state.unreadable !== undefined &&
+      entryAt(state.unreadable, path) !== undefined;
+    if (due("blur") || (unreadable && due("change"))) {
       // Leaving the field is the moment to judge it: a change debounce
       // still pending is dropped in favour of validating now, so
       // debounceMs throttles keystroke validation without delaying the
@@ -412,6 +444,8 @@ export function useField<TValue = unknown>(
       touched: slice.touched,
       dirty: slice.dirty,
       isValidating: slice.isValidating,
+      unreadable: slice.unreadable,
+      setUnreadable,
       setValue,
       setTouched,
       setError,
@@ -420,6 +454,6 @@ export function useField<TValue = unknown>(
       validateAsync,
       onBlur,
     }),
-    [slice, emptyValue, clearable, setValue, setTouched, setError, clearError, validate, validateAsync, onBlur],
+    [slice, emptyValue, clearable, setUnreadable, setValue, setTouched, setError, clearError, validate, validateAsync, onBlur],
   );
 }

@@ -2,8 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- `form.setUnreadable(path, { text, message? } | null)`, `field.unreadable`
+  and `field.setUnreadable`: how an input that parses text itself tells the
+  form it is showing something it could not read. `NumberField`,
+  `useNumberInput` and `useMaskedInput` call it for you.
+- `invalidMessage` on `NumberField` and `useNumberInput`, and `message` on
+  `useMaskedInput`'s `{ kind: "invalid" }`.
+
 ### Fixed
 
+- `NumberField`, `useNumberInput` and `useMaskedInput`: text that does not
+  read as a value (`24O0` with a letter O, a phone number one digit short)
+  let Enter submit the last good value from behind it, or a missing one, and
+  blur wiped it without an error. It now stays on screen, makes the field
+  invalid in every validation pass, and blocks submit until it is corrected,
+  cleared or reset. The error uses the field schema's own words.
+- formstand-cli: the generated mui, chakra, mantine and antd number fields
+  carried a copy of the old rule. They now call the library's
+  `useNumberInput`, so regenerate to pick this up; later fixes to the rule
+  arrive with a library upgrade.
 - An async verdict on one field is no longer lost when the user types into
   another field while the check runs, on a form with a root `.refine()` (or
   any wrapper that makes a field pass parse the whole form). The stale

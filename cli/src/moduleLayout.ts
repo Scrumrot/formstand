@@ -60,6 +60,7 @@ import {
   variantLeavesOf,
   propKey,
   q,
+  numberImports,
   reactImportLines,
   rowTypeExpr,
   shadcnAdapterSection,
@@ -812,7 +813,7 @@ const baseLeafImports = (
   }
 };
 
-// Kit NUMBER controls bind through a useState-backed raw-text HOOK (see
+// Kit NUMBER controls bind through a raw-text HOOK (see
 // codegen's numberTextHook, typing "85000.50" must not reparse to
 // "8500050" mid-entry), so every component that renders one hoists
 // `const ${var}NumberProps = use<Kit>Number...Props(${var});` next to its
@@ -2446,18 +2447,16 @@ const adapterFile = (
     path: ui === "shadcn" || ui === "antd" ? "adapter.tsx" : "adapter.ts",
     content: [
       HEADER,
-      // The stateful number hook needs useState; shadcn's number binding
-      // stays the stateless type="number" builder. The mui autocomplete
-      // adapter types onInputChange's event with SyntheticEvent.
+      // The mui autocomplete adapter types onInputChange's event with
+      // SyntheticEvent.
       ...reactImportLines(
         needsChangeEvent,
-        usage.number && ui !== "shadcn",
         false,
         ui === "mui" && usage.autocomplete,
       ),
       ...antdImports,
       "import {",
-      ...(usage.number ? ["  numberToInputText,", "  parseNumberText,"] : []),
+      ...(usage.number ? numberImports(ui).map((name) => `  ${name},`) : []),
       ...(usage.date ? ["  dateToInputText,", "  parseDateText,"] : []),
       "  type UseFieldReturn,",
       `} from "formstand";`,

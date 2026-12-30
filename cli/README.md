@@ -126,7 +126,7 @@ is the contributor's checklist for a seventh backend.
 ## Requirements
 
 - **formstand**, with the floor set by what you generate: plain single-file output works
-  on 0.2.0; kit output (`--ui`) needs **>= 0.3**; `--layout module` needs **>= 0.7**;
+  on 0.2.0; kit output (`--ui`) needs **>= 0.3** (**>= 0.11** with number fields); `--layout module` needs **>= 0.7**;
   `z.date()` fields need **>= 0.9**; a discriminated union as an array's row item needs
   **>= 0.16**, and unions or tuples nested deeper inside rows need **>= 0.17**; kit output
   from formstand-cli 0.18 reads `field.clearable`, so it needs **>= 0.18**; containers

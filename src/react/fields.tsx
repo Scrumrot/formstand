@@ -17,6 +17,7 @@ import {
   textInputProps,
 } from "./inputProps";
 import { type FieldFormApi, type UseFieldReturn, useField } from "./useField";
+import { useUnreadableText } from "./useUnreadableText";
 
 // The paths a bound component accepts for a given `form` prop: when the form
 // carries its schema (a real Form<TSchema>), `path` narrows to the schema's
@@ -251,6 +252,8 @@ export type NumberFieldProps<F extends FieldFormApi = FieldFormApi> =
     path: PathsAccepting<F, number | null | undefined>;
     label?: ReactNode;
     placeholder?: string;
+    // Shown for text that is not a number; see NumberInputOptions.
+    invalidMessage?: string;
     ref?: FieldRef<HTMLInputElement>;
   }>;
 
@@ -261,6 +264,12 @@ export type NumberInputBinding = Readonly<{
   "aria-invalid": true | undefined;
   onChange: (e: ChangeEvent<HTMLInputElement>) => void;
   onBlur: () => void;
+}>;
+
+export type NumberInputOptions = Readonly<{
+  // Shown for text that is not a number. Defaults to what the field's schema
+  // says about it (z.number({ error: "..." }), or zod's own message).
+  invalidMessage?: string;
 }>;
 
 type NumberEditState = Readonly<{
@@ -276,16 +285,21 @@ const IDLE_EDIT: NumberEditState = { raw: null, pushed: undefined };
 // Holds the raw text while editing so intermediate, not-yet-valid numbers
 // ("-", "1.", "1e") stay visible instead of being coerced to "". Keystrokes
 // that parse to a number (via the shared parseNumberText rules) are pushed to
-// the form; partial input is kept locally. On blur the display snaps back to
-// the form's canonical value, and an external value change while editing wins
-// over the local text (render-phase derived-state reset).
+// the form; input that does not parse is recorded on the form as unreadable
+// (useUnreadableText), so it survives blur, shows an error and blocks submit
+// instead of hiding the last good value. On blur a parsed entry snaps to the
+// form's canonical value, and an external value change while editing wins
+// over the text (render-phase derived-state reset).
+// `invalidMessage` replaces the schema's own words for unreadable text.
 // Exported for custom number inputs (and the CLI's kit adapters mirror its
 // semantics): spread the binding onto an <input type="text"> — a naive
 // value={String(field.value)} controlled input eats the "." of "85000.50"
 // and the "-" of "-5" as they're typed.
 export const useNumberInput = (
   field: UseFieldReturn<number | null | undefined>,
+  options?: NumberInputOptions,
 ): NumberInputBinding => {
+  const unreadable = useUnreadableText(field);
   const [edit, setEdit] = useState<NumberEditState>(IDLE_EDIT);
   const externallyChanged =
     edit.raw !== null && !Object.is(field.value, edit.pushed);
@@ -295,7 +309,7 @@ export const useNumberInput = (
   const raw = externallyChanged ? null : edit.raw;
   return {
     name: field.path,
-    value: raw ?? numberToInputText(field.value),
+    value: unreadable.text ?? raw ?? numberToInputText(field.value),
     inputMode: "decimal",
     "aria-invalid": hasFieldError(field.error) ? true : undefined,
     onChange: (e) => {
@@ -304,18 +318,25 @@ export const useNumberInput = (
       switch (parsed.kind) {
         case "empty": {
           const empty = field.emptyValue;
+          unreadable.release();
           setEdit({ raw: text, pushed: empty });
           field.setValue(empty);
           return;
         }
         case "number":
+          unreadable.release();
           setEdit({ raw: text, pushed: parsed.value });
           field.setValue(parsed.value);
           return;
         case "invalid":
-          // Partial entry: keep the text, remember the untouched form value
-          // so it doesn't read as an external change.
-          setEdit({ raw: text, pushed: field.value });
+          // The form keeps the text where it can. Otherwise it stays local,
+          // with the untouched form value remembered so it doesn't read as
+          // an external change.
+          setEdit(
+            unreadable.hold(text, options?.invalidMessage)
+              ? IDLE_EDIT
+              : { raw: text, pushed: field.value },
+          );
           return;
       }
     },
@@ -331,10 +352,14 @@ export const NumberField = <F extends FieldFormApi>({
   path,
   label,
   placeholder,
+  invalidMessage,
   ref,
 }: NumberFieldProps<F>) => {
   const field = useField<number | null | undefined>(form, path);
-  const binding = useNumberInput(field);
+  const binding = useNumberInput(
+    field,
+    invalidMessage === undefined ? undefined : { invalidMessage },
+  );
   const a11y = useFieldA11y(field.error);
   return (
     <FieldShell

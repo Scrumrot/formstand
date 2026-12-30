@@ -4733,7 +4733,7 @@ const plainBackend = (
       ...(scaffold.live ? [] : ["useIsSubmitting"]),
     ];
     return [
-      ...reactImportLines(false, false, scaffold.live),
+      ...reactImportLines(false, scaffold.live),
       `import { z } from "zod";`,
       "import {",
       ...formstandImports.map((name) => `  ${name},`),
@@ -4970,7 +4970,7 @@ export type KitUi = "mui" | "shadcn" | "chakra" | "mantine" | "antd";
 
 // The emitted builder/hook name for a text-shaped scalar binding, per kit,
 // one production for every site that used to restate these as ternaries.
-// Kit NUMBER bindings are use-prefixed HOOKS (they hold raw-text state; see
+// Kit NUMBER bindings are use-prefixed HOOKS (they call useNumberInput; see
 // numberTextHook below), except shadcn's, which stays a stateless
 // type="number" builder.
 export const kitScalarBinding = (
@@ -4984,26 +4984,19 @@ export const kitScalarBinding = (
     : base;
 };
 
-// The react import for a kit header or module adapter: the number hook holds
-// useState-backed raw-text state, so number usage promotes the type-only
-// ChangeEvent import to a value import carrying useState. shadcn passes
-// needsNumberState: false, its number binding is the stateless
-// type="number" input.
+// The react import for a kit header or module adapter.
 // `needsEffect` (--live) adds useEffect for the onValuesChange
-// subscription; number usage still promotes the whole import to a value
-// import carrying useState.
+// subscription, which promotes the type-only import to a value import.
 // `needsSyntheticEvent` (mui autocomplete only): the muiAutocompleteProps
 // builder types onInputChange's event parameter with React's SyntheticEvent.
 export const reactImportLines = (
   needsChangeEvent: boolean,
-  needsNumberState: boolean,
   needsEffect = false,
   needsSyntheticEvent = false,
 ): readonly string[] => {
   const names = [
     ...(needsEffect ? ["useEffect"] : []),
-    ...(needsNumberState ? ["useState"] : []),
-    ...(needsChangeEvent || needsNumberState ? ["type ChangeEvent"] : []),
+    ...(needsChangeEvent ? ["type ChangeEvent"] : []),
     ...(needsSyntheticEvent ? ["type SyntheticEvent"] : []),
   ];
   return names.length === 0
@@ -5038,71 +5031,32 @@ const FIELD_ERROR_HELPER: readonly string[] = [
   "    : undefined;",
 ];
 
-// The emitted raw-text number-editing hook, shared verbatim by the four
-// stateful kit adapters (only the ChangeEvent element type differs). It
-// REPLICATES formstand's own useNumberInput (src/react/fields.tsx)
-// semantics exactly, emitted INLINE instead of imported because generated
-// output keeps its formstand >= 0.3.0 floor (the library only exports
-// useNumberInput from 0.11.0): local raw text while editing, keystrokes that parse (shared
-// parseNumberText rules) pushed to the form, partial entries ("-", "1.",
-// "1e") kept locally, blur snapping the display to the canonical value, and
-// an external form-value change while editing dropping the raw text
-// (render-phase derived-state reset). Kit chrome (labels, error props,
-// inputMode) stays in each kit's number hook.
+// The emitted raw-text number binding, shared by the four stateful kit
+// adapters (only the ChangeEvent element type differs): formstand's own
+// useNumberInput, narrowed to the three props every kit's input takes. It
+// used to be a full inline copy, from when the output's floor was formstand
+// 0.3 and the library only exported the hook from 0.11; a fix to the rules
+// (text that does not parse now blocks submit) then never reached a form
+// already generated. Imported, it arrives with a library upgrade. Kit chrome
+// (labels, error props, inputMode) stays in each kit's number hook.
 const numberTextHook = (eventTarget: string): readonly string[] => [
   "",
-  "type NumberEditState = Readonly<{",
-  "  raw: string | null;",
-  "  // The form value the hook last wrote (or observed when it kept a",
-  "  // partial entry). When field.value diverges, an external writer",
-  "  // (reset/adoptValues/another field) changed it, drop the raw text so",
-  "  // the input shows it.",
-  "  pushed: number | null | undefined;",
-  "}>;",
-  "",
-  "const IDLE_NUMBER_EDIT: NumberEditState = { raw: null, pushed: undefined };",
-  "",
-  "// Holds the raw text while editing so intermediate, not-yet-valid numbers",
-  '// ("-", "1.", "1e") stay visible instead of being reparsed away (a naive',
-  '// controlled value={String(n)} binding eats the "." of "85000.50" and the',
-  '// "-" of "-5" as they are typed). Mirrors formstand\'s own useNumberInput.',
+  "// formstand's raw-text number binding: partial text (\"-\", \"1.\", \"1e\")",
+  "// stays visible while typing, and text that is not a number keeps the",
+  "// field invalid instead of hiding the last good value.",
   "const useNumberText = <T extends number | null | undefined>(",
   "  field: UseFieldReturn<T>,",
   ") => {",
-  "  const [edit, setEdit] = useState<NumberEditState>(IDLE_NUMBER_EDIT);",
-  "  const externallyChanged =",
-  "    edit.raw !== null && !Object.is(field.value, edit.pushed);",
-  "  if (externallyChanged) {",
-  "    setEdit(IDLE_NUMBER_EDIT);",
-  "  }",
-  "  const raw = externallyChanged ? null : edit.raw;",
+  "  // Widened through unknown: setValue's parameter is contravariant, so a",
+  "  // required-number field is not directly convertible.",
+  "  const { value, onChange, onBlur } = useNumberInput(",
+  "    field as unknown as UseFieldReturn<number | null | undefined>,",
+  "  );",
   "  return {",
-  "    value: raw ?? numberToInputText(field.value),",
-  `    onChange: (e: ChangeEvent<${eventTarget}>) => {`,
-  "      const text = e.target.value;",
-  "      const parsed = parseNumberText(text);",
-  "      switch (parsed.kind) {",
-  '        case "empty": {',
-  "          const empty = field.emptyValue;",
-  "          setEdit({ raw: text, pushed: empty });",
-  "          field.setValue(empty as T);",
-  "          return;",
-  "        }",
-  '        case "number":',
-  "          setEdit({ raw: text, pushed: parsed.value });",
-  "          field.setValue(parsed.value as T);",
-  "          return;",
-  '        case "invalid":',
-  "          // Partial entry: keep the text, remember the untouched form",
-  "          // value so it doesn't read as an external change.",
-  "          setEdit({ raw: text, pushed: field.value });",
-  "          return;",
-  "      }",
-  "    },",
-  "    onBlur: () => {",
-  "      setEdit(IDLE_NUMBER_EDIT);",
-  "      field.onBlur();",
-  "    },",
+  "    value,",
+  `    onChange: (e: ChangeEvent<${eventTarget}>) =>`,
+  "      onChange(e as ChangeEvent<HTMLInputElement>),",
+  "    onBlur,",
   "  };",
   "};",
 ];
@@ -5243,10 +5197,18 @@ const boundLeaf =
     }
   };
 
-// The formstand import block shared verbatim by the five kit backends:
+// What a kit's number binding imports: the library's raw-text hook, or for
+// shadcn's stateless type="number" builder the text rules themselves.
+export const numberImports = (ui: KitUi | "plain"): readonly string[] =>
+  ui === "shadcn"
+    ? ["numberToInputText", "parseNumberText"]
+    : ["useNumberInput"];
+
+// The formstand import block shared by the five kit backends:
 // value imports (the shared text rules + hooks) and the type imports the
 // emitted adapters/components reference.
 const kitFormstandImportLines = (
+  ui: KitUi,
   usage: KindUsage,
   arrays: readonly ArrayEntry[],
   root: ObjectSpec,
@@ -5259,7 +5221,7 @@ const kitFormstandImportLines = (
   // usage gates it.
   const hasStaticLeaf = hasLeafUsage(collectStaticUsage(root, budget));
   const values = [
-    ...(usage.number ? ["numberToInputText", "parseNumberText"] : []),
+    ...(usage.number ? numberImports(ui) : []),
     ...(usage.date ? ["dateToInputText", "parseDateText"] : []),
     ...(hasLeaf ? ["useField"] : []),
     ...(hasVariantFieldUsage(root, budget) || variantArraysBindLeaves(root, budget)
@@ -6058,11 +6020,11 @@ const muiBackend = (
       ...(hasSection ? ["Typography"] : []),
     ];
     return [
-      ...reactImportLines(true, usage.number, scaffold.live, usage.autocomplete),
+      ...reactImportLines(true, scaffold.live, usage.autocomplete),
       "import {",
       ...muiImports.map((name) => `  ${name},`),
       `} from "@mui/material";`,
-      ...kitFormstandImportLines(usage, arrays, root, scaffold, budget),
+      ...kitFormstandImportLines("mui", usage, arrays, root, scaffold, budget),
       `import { z } from "zod";`,
     ];
   },
@@ -6530,8 +6492,7 @@ const shadcnBackend = (
   header: (usage, arrays, root, budget) => {
     const hasLeaf = hasLeafUsage(usage);
     return [
-      // shadcn's number binding stays the stateless type="number" input, so
-      // no useState import here. The autocomplete override binds the text
+      // The autocomplete override binds the text
       // adapter, so it needs ChangeEvent (and Input) too.
       ...reactImportLines(
         usage.string ||
@@ -6539,7 +6500,6 @@ const shadcnBackend = (
           usage.number ||
           usage.autocomplete ||
           usage.textarea,
-        false,
         scaffold.live,
       ),
       // --live drops the submit button; arrays still render add/remove.
@@ -6580,7 +6540,7 @@ const shadcnBackend = (
       ...(usage.textarea
         ? [`import { Textarea } from "@/components/ui/textarea";`]
         : []),
-      ...kitFormstandImportLines(usage, arrays, root, scaffold, budget),
+      ...kitFormstandImportLines("shadcn", usage, arrays, root, scaffold, budget),
       `import { z } from "zod";`,
     ];
   },
@@ -7267,13 +7227,12 @@ const chakraBackend = (
           usage.enum ||
           usage.autocomplete ||
           usage.textarea,
-        usage.number,
         scaffold.live,
       ),
       "import {",
       ...chakraImports.map((name) => `  ${name},`),
       `} from "@chakra-ui/react";`,
-      ...kitFormstandImportLines(usage, arrays, root, scaffold, budget),
+      ...kitFormstandImportLines("chakra", usage, arrays, root, scaffold, budget),
       `import { z } from "zod";`,
     ];
   },
@@ -7843,13 +7802,12 @@ const mantineBackend = (
           usage.enum ||
           usage.boolean ||
           usage.textarea,
-        usage.number,
         scaffold.live,
       ),
       "import {",
       ...mantineImports.map((name) => `  ${name},`),
       `} from "@mantine/core";`,
-      ...kitFormstandImportLines(usage, arrays, root, scaffold, budget),
+      ...kitFormstandImportLines("mantine", usage, arrays, root, scaffold, budget),
       `import { z } from "zod";`,
     ];
   },
@@ -8614,14 +8572,13 @@ const antdBackend = (
       // CheckboxChangeEvent, so only the Input adapters need ChangeEvent.
       ...reactImportLines(
         usage.string || usage.date || usage.number || usage.textarea,
-        usage.number,
         scaffold.live,
       ),
       "import {",
       ...antdImports.map((name) => `  ${name},`),
       ...(usage.boolean ? ["  type CheckboxChangeEvent,"] : []),
       `} from "antd";`,
-      ...kitFormstandImportLines(usage, arrays, root, scaffold, budget),
+      ...kitFormstandImportLines("antd", usage, arrays, root, scaffold, budget),
       `import { z } from "zod";`,
     ];
   },
@@ -9148,7 +9105,7 @@ const templateBackend = (
       // FieldFormApi is referenced only by BoundFieldProps (the wrappers).
       const formstandTypeImports = hasStaticLeaf ? ["FieldFormApi"] : [];
       return [
-        ...reactImportLines(false, false, scaffold.live),
+        ...reactImportLines(false, scaffold.live),
         `import { z } from "zod";`,
         ...templateImportLines(template.imports ?? []),
         "import {",

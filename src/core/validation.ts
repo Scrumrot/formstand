@@ -123,6 +123,35 @@ export const validateAsync = async <TSchema extends z.ZodType>(
     : { kind: "invalid", errors: flattenIssues(result.error.issues) };
 };
 
+// The words for text an input could not read. The schema owns the wording of
+// every validation message, so it is asked what it says about the text: a
+// z.number() answers with its own type error, a phone regex with the author's
+// message, both in the configured locale. A schema that would take the text
+// (the input is stricter than it) has no answer, and neither does one that
+// needs an async parse; zod's generic message stands in.
+export const wordsForUnreadable = (
+  schema: z.ZodType,
+  path: string,
+  values: unknown,
+  text: string,
+): readonly string[] => {
+  const ask = (s: z.ZodType): string | undefined => {
+    try {
+      const result = validateSync(s, text);
+      return result.kind === "invalid"
+        ? Object.values(result.errors)[0]?.[0]
+        : undefined;
+    } catch {
+      // An async rule, or a preprocess written for another type.
+      return undefined;
+    }
+  };
+  const field = fieldSchemaForIntrospection(schema, path, values);
+  const words =
+    (field === null ? undefined : ask(field)) ?? ask(z.custom(() => false));
+  return [words ?? "Invalid input"];
+};
+
 // The message fallback covers the dual-package hazard: with two zod copies
 // loaded, the thrown error is not an instance of *this* copy's class.
 export const isAsyncRequiredError = (e: unknown): boolean =>

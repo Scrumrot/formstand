@@ -70,7 +70,7 @@ const name = useField(form, "name");          // value, error, firstError, touch
 {name.touched ? <span>{name.firstError}</span> : null}
 ```
 
-The builders spread `name`, the controlled `value` or `checked`, `aria-invalid`, `onChange` and `onBlur`. For a number input that must keep partial text like `-` or `1.` visible, use `NumberField` or `useNumberInput(field)`; `numberInputProps` is the stateless `type="number"` binding. A reusable field component must be generic over the value type (`<T extends string | null | undefined>({ field }: { field: UseFieldReturn<T> })`), never typed as `UseFieldReturn<string>`, or every `z.enum` field is rejected.
+The builders spread `name`, the controlled `value` or `checked`, `aria-invalid`, `onChange` and `onBlur`. For a number input that must keep partial text like `-` or `1.` visible, use `NumberField` or `useNumberInput(field)` (text that is not a number keeps the field invalid and blocks submit); `numberInputProps` is the stateless `type="number"` binding. A reusable field component must be generic over the value type (`<T extends string | null | undefined>({ field }: { field: UseFieldReturn<T> })`), never typed as `UseFieldReturn<string>`, or every `z.enum` field is rejected.
 
 ### Reading state
 
