@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An async verdict on one field is no longer lost when the user types into
+  another field while the check runs, on a form with a root `.refine()` (or
+  any wrapper that makes a field pass parse the whole form). The stale
+  result was dropped and nothing ran the check again, so a "username taken"
+  never showed until submit. `validateFieldAsync` and
+  `validateFieldsAsync` now run again on the live values, one run at a
+  time, and resolve to that verdict. A field that itself changed in flight
+  is still left to its own trigger. An async refine can be called more often
+  than before in this one case.
+
 ## formstand-cli 0.26.1 — 2026-12-18
 
 ### Fixed

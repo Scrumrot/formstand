@@ -507,6 +507,13 @@ type ScopeParse = Readonly<{ scoped: ErrorMap; full: ErrorMap | null }>;
 
 const noScopeErrors: ScopeParse = { scoped: emptyErrors, full: null };
 
+// How many times one async pass re-judges a form that keeps changing under
+// it (see parseFullOnLive). The runs are serial, so someone typing costs one
+// check at a time and never a check per keystroke; the bound exists for
+// values that never stop moving (a clock written into the form), where the
+// caller awaiting the pass would otherwise wait forever.
+const MAX_LIVE_RERUNS = 10;
+
 const scopeParse = (
   result: SettledValidationResult<unknown>,
   path: string,
@@ -935,6 +942,35 @@ export const createForm = <
     }
   };
 
+  const slotMoved = (path: string, from: Values, to: Values): boolean =>
+    !Object.is(getAtPath(from, path), getAtPath(to, path));
+
+  // The async full parse a field pass falls back to, repeated until it has
+  // judged the live values. An ancestor refine may read any field, so a
+  // verdict on older values cannot land; dropping it was not an answer
+  // either. Nothing ran the check again (the user had already left the
+  // field), so on a form with a root refine a "username taken" vanished
+  // because the user typed into email, and stayed gone until submit.
+  //
+  // `wanted` says whether a fresh verdict would still land anywhere: once a
+  // newer pass owns the field, or the field itself changed (its own trigger
+  // validates that), running the user's check again is wasted. `judged` is
+  // the values the errors describe, for the caller's own staleness test: it
+  // is not the live one when the loop gave up.
+  const parseFullOnLive = async (
+    values: Values,
+    wanted: (live: Values) => boolean,
+    reruns: number = MAX_LIVE_RERUNS,
+  ): Promise<
+    Readonly<{ result: SettledValidationResult<unknown>; judged: Values }>
+  > => {
+    const result = await validateAsync(schema, values);
+    const live = store.getState().values;
+    return live === values || reruns === 0 || !wanted(live)
+      ? { result, judged: values }
+      : parseFullOnLive(live, wanted, reruns - 1);
+  };
+
   const fieldResult = (scoped: ErrorMap): SettledFieldValidationResult => {
     const messages = Object.values(scoped).flat();
     return messages.length === 0
@@ -1164,7 +1200,7 @@ export const createForm = <
     // the path. One variant per parse shape, so the two cannot be mixed.
     type BatchParse =
       | Readonly<{ kind: "slots"; byPath: ReadonlyMap<string, ErrorMap> }>
-      | Readonly<{ kind: "full"; errors: ErrorMap }>;
+      | Readonly<{ kind: "full"; errors: ErrorMap; judged: Values }>;
     const parseBatch = async (): Promise<BatchParse> =>
       allViaSubschema
         ? {
@@ -1183,10 +1219,18 @@ export const createForm = <
           }
         : {
             kind: "full",
-            errors: await validateAsync(schema, valuesAtStart).then(
-              (result) =>
-                result.kind === "invalid" ? result.errors : emptyErrors,
-            ),
+            ...(await parseFullOnLive(valuesAtStart, (live) =>
+              scopes.some(
+                ({ path, scope }) =>
+                  scope.kind === "parse" &&
+                  !scope.viaSubschema &&
+                  sequences.get(path) === passes.get(path) &&
+                  !slotMoved(path, valuesAtStart, live),
+              ),
+            ).then(({ result, judged }) => ({
+              errors: result.kind === "invalid" ? result.errors : emptyErrors,
+              judged,
+            }))),
           };
     const parsed = await parseBatch().catch((error: unknown) => {
       // Same release-on-rejection rule as the form-level pass: every path
@@ -1220,17 +1264,20 @@ export const createForm = <
     // Three tiers per path: still OWNED (this pass is the latest for it, so
     // it clears the flag it set), and among those still FRESH (its scope's
     // value is the live one, so its verdict lands). A full-form scope is
-    // fresh only while the whole values reference holds; a subschema scope
-    // only while its own slot does, so an unrelated field changing in
-    // flight no longer discards the batch.
+    // fresh only while the values it judged are the live ones; any scope
+    // only while its own slot holds, so an unrelated field changing in
+    // flight no longer discards the batch, and a field the user is editing
+    // is left to its own trigger even when a rerun judged its new value.
     const live = store.getState();
+    const judged = parsed.kind === "full" ? parsed.judged : valuesAtStart;
     const owned = scopes.filter(
       ({ path }) => sequences.get(path) === passes.get(path),
     );
     const fresh = owned
       .filter(
         ({ path, scope }) =>
-          !scopeStale(scope, path, valuesAtStart, live.values),
+          !scopeStale(scope, path, judged, live.values) &&
+          !slotMoved(path, valuesAtStart, live.values),
       )
       .map(({ path }) => path);
     const ownedKeys = new Set(owned.map(({ path }) => path));
@@ -1246,14 +1293,14 @@ export const createForm = <
               fresh.flatMap((path) => Object.entries(errorsFor(path))),
             ),
             fresh,
-            // The prune map describes the values the batch STARTED with.
+            // The prune map describes the values the batch JUDGED.
             // A skip scope (an index into an empty array) still reads as
             // fresh after an unrelated change, so a batch can commit under
             // changed values; pruning with the stale map then dropped
             // errors committed elsewhere in flight (an email error landing
             // while a wizard step with such a path validated). The prune
             // rides only while the whole values reference held.
-            parsed.kind === "full" && live.values === valuesAtStart
+            parsed.kind === "full" && live.values === judged
               ? parsed.errors
               : null,
           )),
@@ -1293,19 +1340,38 @@ export const createForm = <
         }));
       }
     };
-    const parse = await parseScopeAsync(path, scope).catch(
-      (error: unknown) => {
-        // Release-on-rejection, as in the form-level pass: the "checking"
-        // flag a throwing refine would otherwise leave behind is the one
-        // every spinner and submit gate on this field reads.
-        releaseOwnFlag();
-        throw error;
-      },
-    );
+    const parsePass = async (): Promise<
+      Readonly<{ parse: ScopeParse; judged: Values }>
+    > =>
+      scope.kind === "parse" && !scope.viaSubschema
+        ? parseFullOnLive(
+            valuesAtStart,
+            (live) =>
+              sequences.get(path) === pass &&
+              !slotMoved(path, valuesAtStart, live),
+          ).then(({ result, judged }) => ({
+            parse: scopeParse(result, path, false),
+            judged,
+          }))
+        : {
+            parse: await parseScopeAsync(path, scope),
+            judged: valuesAtStart,
+          };
+    const { parse, judged } = await parsePass().catch((error: unknown) => {
+      // Release-on-rejection, as in the form-level pass: the "checking"
+      // flag a throwing refine would otherwise leave behind is the one
+      // every spinner and submit gate on this field reads.
+      releaseOwnFlag();
+      throw error;
+    });
 
     const live = store.getState();
     const stillOwns = sequences.get(path) === pass;
-    if (!stillOwns || scopeStale(scope, path, valuesAtStart, live.values)) {
+    if (
+      !stillOwns ||
+      scopeStale(scope, path, judged, live.values) ||
+      slotMoved(path, valuesAtStart, live.values)
+    ) {
       releaseOwnFlag();
       return fieldResult(parse.scoped);
     }

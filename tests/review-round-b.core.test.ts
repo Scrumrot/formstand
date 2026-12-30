@@ -194,14 +194,18 @@ describe("an async field verdict survives an unrelated field's change", () => {
     expect(form.getState().isValidating).toEqual({});
   });
 
-  it("keeps the whole-values compare for a full-form scope (cross-field refine)", async () => {
+  it("never lands a full-form verdict on values it did not judge (cross-field refine)", async () => {
     const gate = deferred<boolean>();
     const schema = z
       .object({ a: z.string(), b: z.string() })
-      .refine(() => gate.promise, { message: "pair", path: ["a"] });
+      .refine(async ({ b }) => b === "changed" || (await gate.promise), {
+        message: "pair",
+        path: ["a"],
+      });
     const form = createForm(schema, { initialValues: { a: "", b: "" } });
     const pending = form.validateFieldAsync("a");
-    // The refine reads b too, so b changing in flight stales a's verdict.
+    // The refine reads b too, so b changing in flight stales a's verdict;
+    // the rerun judges the new pair, which passes.
     form.setValue("b", "changed");
     gate.resolve(false);
     await pending;
