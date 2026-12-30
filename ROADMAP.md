@@ -183,7 +183,7 @@ the CLI from two UI targets to six, and make the docs match.
   has no label of its own. The playground's generated Onboarding demos
   show the emergency contacts array as that table in MUI, Chakra, Mantine
   and Ant Design. Shipped under `### Changed` because the default moved,
-  so the CLI's 1.0 soak counts from this release.
+  which restarted the 1.0 soak (see "Toward 1.0").
 - The agent-facing surface (2026-11-20): every documentation page is
   published as plain markdown at its URL plus `.md`, with `llms.txt` (an
   index, one line per page, in sidebar order) and `llms-full.txt` (the
@@ -223,13 +223,16 @@ Where this stands: 0.18.0 (2026-09-17) was declared the last release with
 breaking changes before 1.0. Since then 0.19 through 0.22 each carried
 `### Changed` entries (array ops take array paths only, bound components
 type their `path` by value, `persistForm`'s apply mode respelled). They were
-corrections the reviews demanded rather than redesigns, but they mean the
-soak could not start before 0.23.0. 1.0 is cut when all of the following hold, in this order:
+corrections the reviews demanded rather than redesigns, but they kept the
+soak from starting, and two CLI releases have restarted it since. 1.0 is cut
+when all of the following hold, in this order:
 
 - **One full release cycle with no `### Changed` or `### Breaking` entry in
-  either package.** `### Added` and `### Fixed` are fine. The cycle started
-  with 0.23.0 (2026-10-22: the `useFieldArray` parity additions and the
-  schema-decided container rule).
+  either package.** `### Added` and `### Fixed` are fine. The library has
+  held to that since 0.23.0 (2026-10-22), but the rule covers both packages:
+  formstand-cli 0.26.0 (2026-11-12) made tables the default for flat rows,
+  and 0.26.1 (2026-12-18) carried a `### Changed output` section. The cycle
+  counts from formstand-cli 0.26.1.
 - **A public API freeze list, written down.** Done (2026-10-22):
   [Public API and stability](./docs/documentation/api/stability.md) lists
   every export of the three library entries from the built declarations,

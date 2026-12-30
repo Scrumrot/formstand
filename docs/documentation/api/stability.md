@@ -4,7 +4,7 @@ What formstand promises to keep, what it does not, and what happens when somethi
 
 ## Where things stand
 
-0.18.0 was the last release with breaking changes. The soak toward 1.0 counts from 0.23.0: as long as no release carries a `### Changed` or `### Breaking` entry, 1.0.0 is 0.23.x plus a version number and the statement below. Both packages go to 1.0 together.
+0.18.0 was the last release with breaking changes. The soak toward 1.0 covers both packages and counts from formstand-cli 0.26.1 (2026-12-18), the last release of either one to change existing behaviour on purpose (`formstand` itself has not since 0.23.0). As long as no later release carries a `### Changed` or `### Breaking` entry, 1.0.0 is the current minor plus a version number and the statement below. Both packages go to 1.0 together.
 
 Semver, applied: a **major** removes or changes something on this page. A **minor** adds to it, or changes something marked internal. A **patch** fixes behaviour without changing a signature. The CHANGELOG's headings (`Breaking`, `Changed`, `Added`, `Fixed`) are the record, and `Changed` on a public surface means a deprecation (see the end of this page), never a silent edit.
 
