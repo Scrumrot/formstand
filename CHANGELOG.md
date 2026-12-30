@@ -23,6 +23,11 @@
   carried a copy of the old rule. They now call the library's
   `useNumberInput`, so regenerate to pick this up; later fixes to the rule
   arrive with a library upgrade.
+- Validating one field of an optional section no longer runs its siblings'
+  async rules. A section wrapped in `.optional()`, `.nullable()`,
+  `.default()`, `.prefault()` or `.readonly()` sent every field in it to the
+  full-form parse; without checks of its own it is now read like a bare
+  `z.object`.
 - An async verdict on one field is no longer lost when the user types into
   another field while the check runs, on a form with a root `.refine()` (or
   any wrapper that makes a field pass parse the whole form). The stale
