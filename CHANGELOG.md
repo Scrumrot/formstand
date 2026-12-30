@@ -23,6 +23,11 @@
   carried a copy of the old rule. They now call the library's
   `useNumberInput`, so regenerate to pick this up; later fixes to the rule
   arrive with a library upgrade.
+- formstand no longer imports zod at run time, only its types. An app that
+  writes `import * as z from "zod"` and bundles with esbuild used to ship all
+  of zod, every locale included, because the library asked for it: a small
+  form went from 105.8 kB to 38.9 kB gzipped. `import { z } from "zod"` is
+  unchanged under esbuild, which keeps that object whole.
 - Validating one field of an optional section no longer runs its siblings'
   async rules. A section wrapped in `.optional()`, `.nullable()`,
   `.default()`, `.prefault()` or `.readonly()` sent every field in it to the
