@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { z } from "zod";
 import {
   type ContainerKind,
   type ContainerKindAt,
@@ -7,6 +7,7 @@ import {
   parsePath,
 } from "./path";
 import type { ErrorMap } from "./types";
+import { isZod } from "./zodKinds";
 
 export type SettledValidationResult<TOutput> =
   | Readonly<{ kind: "valid"; data: TOutput }>
@@ -129,6 +130,11 @@ export const validateAsync = async <TSchema extends z.ZodType>(
 // message, both in the configured locale. A schema that would take the text
 // (the input is stricter than it) has no answer, and neither does one that
 // needs an async parse; zod's generic message stands in.
+//
+// That message has to come from zod (the locale and the app's error map live
+// there), and the library does not import it (zodKinds.ts). A refinement is a
+// schema of its own, so the one a throwaway refine leaves on the author's
+// schema says what z.custom(() => false) would, without the author's checks.
 export const wordsForUnreadable = (
   schema: z.ZodType,
   path: string,
@@ -147,17 +153,20 @@ export const wordsForUnreadable = (
     }
   };
   const field = fieldSchemaForIntrospection(schema, path, values);
-  const words =
-    (field === null ? undefined : ask(field)) ?? ask(z.custom(() => false));
+  const generic = (): string | undefined => {
+    const refusal = schema.refine(() => false).def.checks?.at(-1);
+    return refusal === undefined ? undefined : ask(refusal as unknown as z.ZodType);
+  };
+  const words = (field === null ? undefined : ask(field)) ?? generic();
   return [words ?? "Invalid input"];
 };
 
-// The message fallback covers the dual-package hazard: with two zod copies
-// loaded, the thrown error is not an instance of *this* copy's class.
+// Told by its message, which is the same across the supported zod range: the class would
+// need a runtime import of zod (zodKinds.ts), and with two copies of zod
+// loaded the thrown error is not an instance of the imported one anyway.
 export const isAsyncRequiredError = (e: unknown): boolean =>
-  e instanceof z.core.$ZodAsyncError ||
-  (e instanceof Error &&
-    /Encountered Promise during synchronous parse/i.test(e.message));
+  e instanceof Error &&
+  /Encountered Promise during synchronous parse/i.test(e.message);
 
 // For the fire-and-forget entry points (createForm's validateOnMount,
 // useField's change and blur triggers): they drop the pending promise, so
@@ -215,8 +224,8 @@ export const prefixErrorKeys = (errors: ErrorMap, path: string): ErrorMap =>
 export const emptyValueForSchema = (schema: z.ZodType): null | undefined => {
   const walk = (s: z.ZodType, sawNullable: boolean): null | undefined => {
     const taken = sawNullable ? inputSideOf(s) : blankSideOf(s);
-    if (taken instanceof z.ZodOptional) return undefined;
-    if (taken instanceof z.ZodNullable) {
+    if (isZod(taken, "ZodOptional")) return undefined;
+    if (isZod(taken, "ZodNullable")) {
       return walk(taken.unwrap() as z.ZodType, true);
     }
     return sawNullable ? null : undefined;
@@ -235,10 +244,10 @@ export const emptyValueForSchema = (schema: z.ZodType): null | undefined => {
 // function meets the value before any schema does, and one written for text
 // (`(s) => s.trim()`) throws on a blank that the schema behind it would take.
 const inputSideOf = (s: z.ZodType): z.ZodType => {
-  if (s instanceof z.ZodReadonly || s instanceof z.ZodCatch) {
+  if (isZod(s, "ZodReadonly") || isZod(s, "ZodCatch")) {
     return inputSideOf(s.def.innerType as z.ZodType);
   }
-  return s instanceof z.ZodPipe && !(s.def.in instanceof z.ZodTransform)
+  return isZod(s, "ZodPipe") && !isZod(s.def.in, "ZodTransform")
     ? inputSideOf(s.def.in as z.ZodType)
     : s;
 };
@@ -251,7 +260,7 @@ const inputSideOf = (s: z.ZodType): z.ZodType => {
 // that the fallback did not have.
 const blankSideOf = (s: z.ZodType): z.ZodType => {
   const taken = inputSideOf(s);
-  return taken instanceof z.ZodPipe && taken.def.in instanceof z.ZodTransform
+  return isZod(taken, "ZodPipe") && isZod(taken.def.in, "ZodTransform")
     ? blankSideOf(taken.def.out as z.ZodType)
     : taken;
 };
@@ -259,22 +268,22 @@ const blankSideOf = (s: z.ZodType): z.ZodType => {
 // Whether what comes out of `s` is no longer the blank that went in. Asked
 // only of a schema the blank is known to get through.
 const replacesBlank = (s: z.ZodType): boolean => {
-  if (s instanceof z.ZodReadonly || s instanceof z.ZodCatch) {
+  if (isZod(s, "ZodReadonly") || isZod(s, "ZodCatch")) {
     return replacesBlank(s.def.innerType as z.ZodType);
   }
-  if (s instanceof z.ZodPipe) {
+  if (isZod(s, "ZodPipe")) {
     return (
       mapsValue(s) ||
       replacesBlank(s.def.in as z.ZodType) ||
       replacesBlank(s.def.out as z.ZodType)
     );
   }
-  return s instanceof z.ZodDefault || s instanceof z.ZodPrefault;
+  return isZod(s, "ZodDefault") || isZod(s, "ZodPrefault");
 };
 
 // A .transform() or a codec: its function decides what the far side sees.
 const mapsValue = (s: z.ZodPipe): boolean =>
-  s instanceof z.ZodCodec || s.def.out instanceof z.ZodTransform;
+  isZod(s, "ZodCodec") || isZod(s.def.out, "ZodTransform");
 
 // Does a blank the input side `takes` survive the rest of the schema? The
 // input side alone is not the answer for `.nullable().pipe(z.string().min(1,
@@ -287,11 +296,11 @@ const blankGetsThrough = (
   s: z.ZodType,
   takes: (taken: z.ZodType) => boolean,
 ): boolean => {
-  if (s instanceof z.ZodReadonly || s instanceof z.ZodCatch) {
+  if (isZod(s, "ZodReadonly") || isZod(s, "ZodCatch")) {
     return blankGetsThrough(s.def.innerType as z.ZodType, takes);
   }
   // A preprocess is judged as it stands, as in inputSideOf.
-  if (!(s instanceof z.ZodPipe) || s.def.in instanceof z.ZodTransform) {
+  if (!isZod(s, "ZodPipe") || isZod(s.def.in, "ZodTransform")) {
     return takes(s);
   }
   const from = s.def.in as z.ZodType;
@@ -330,43 +339,43 @@ const acceptsBlank = (schema: z.ZodType, blank: null | undefined): boolean =>
 // optional, defaulted or prefaulted, looked for through a nullable wrapper
 // (.nullable().optional() and .optional().nullable() both take undefined).
 const takesUndefined = (taken: z.ZodType): boolean =>
-  taken instanceof z.ZodOptional ||
-  taken instanceof z.ZodDefault ||
-  taken instanceof z.ZodPrefault ||
-  (taken instanceof z.ZodNullable &&
+  isZod(taken, "ZodOptional") ||
+  isZod(taken, "ZodDefault") ||
+  isZod(taken, "ZodPrefault") ||
+  (isZod(taken, "ZodNullable") &&
     acceptsBlank(taken.unwrap() as z.ZodType, undefined));
 
 // nullable, looked for through the wrappers that only act on undefined: an
 // optional or a default around a nullable hands a null on to it.
 const takesNull = (taken: z.ZodType): boolean =>
-  taken instanceof z.ZodNullable ||
-  (taken instanceof z.ZodOptional &&
+  isZod(taken, "ZodNullable") ||
+  (isZod(taken, "ZodOptional") &&
     acceptsBlank(taken.unwrap() as z.ZodType, null)) ||
-  ((taken instanceof z.ZodDefault || taken instanceof z.ZodPrefault) &&
+  ((isZod(taken, "ZodDefault") || isZod(taken, "ZodPrefault")) &&
     acceptsBlank(taken.def.innerType as z.ZodType, null));
 
 // One unwrap step for the lax structural walk below: wrappers that are
 // transparent to a path (optional/nullable/default/readonly/catch/pipe/...)
 // yield their inner schema; anything else returns null and is judged as-is.
 const unwrapForWalk = (s: z.ZodType): z.ZodType | null => {
-  if (s instanceof z.ZodOptional || s instanceof z.ZodNullable) {
+  if (isZod(s, "ZodOptional") || isZod(s, "ZodNullable")) {
     return s.unwrap() as z.ZodType;
   }
   if (
-    s instanceof z.ZodDefault ||
-    s instanceof z.ZodPrefault ||
-    s instanceof z.ZodCatch ||
-    s instanceof z.ZodReadonly ||
-    s instanceof z.ZodNonOptional
+    isZod(s, "ZodDefault") ||
+    isZod(s, "ZodPrefault") ||
+    isZod(s, "ZodCatch") ||
+    isZod(s, "ZodReadonly") ||
+    isZod(s, "ZodNonOptional")
   ) {
     return s.def.innerType as z.ZodType;
   }
   // Form values are z.input, so a pipe is traversed through its input side.
   // A preprocess pipe's input side is a transform with no children, so its
   // output side is the only place the keys live.
-  if (s instanceof z.ZodPipe) {
+  if (isZod(s, "ZodPipe")) {
     const input = s.def.in as z.ZodType;
-    return input instanceof z.ZodTransform ? (s.def.out as z.ZodType) : input;
+    return isZod(input, "ZodTransform") ? (s.def.out as z.ZodType) : input;
   }
   // A lazy schema's children live behind its getter. The budgeted walks
   // cannot loop on a recursive schema; the path-bounded ones stop at the
@@ -376,28 +385,28 @@ const unwrapForWalk = (s: z.ZodType): z.ZodType | null => {
   // store selector, so a fresh node per run re-rendered without end
   // ("Maximum update depth exceeded" at mount). zod caches the getter's
   // first result on `_zod.innerType` (classic `unwrap()` does not).
-  if (s instanceof z.ZodLazy) return s._zod.innerType as z.ZodType;
+  if (isZod(s, "ZodLazy")) return s._zod.innerType as z.ZodType;
   return null;
 };
 
 // Leaves that provably have no children: remaining path segments under one of
 // these cannot exist in the schema.
 const isLeafSchema = (s: z.ZodType): boolean =>
-  s instanceof z.ZodString ||
-  s instanceof z.ZodNumber ||
-  s instanceof z.ZodBoolean ||
-  s instanceof z.ZodBigInt ||
-  s instanceof z.ZodDate ||
-  s instanceof z.ZodEnum ||
-  s instanceof z.ZodLiteral ||
-  s instanceof z.ZodNull ||
-  s instanceof z.ZodUndefined ||
-  s instanceof z.ZodVoid ||
-  s instanceof z.ZodNaN ||
-  s instanceof z.ZodSymbol ||
-  s instanceof z.ZodNever ||
-  s instanceof z.ZodFile ||
-  s instanceof z.ZodTemplateLiteral;
+  isZod(s, "ZodString") ||
+  isZod(s, "ZodNumber") ||
+  isZod(s, "ZodBoolean") ||
+  isZod(s, "ZodBigInt") ||
+  isZod(s, "ZodDate") ||
+  isZod(s, "ZodEnum") ||
+  isZod(s, "ZodLiteral") ||
+  isZod(s, "ZodNull") ||
+  isZod(s, "ZodUndefined") ||
+  isZod(s, "ZodVoid") ||
+  isZod(s, "ZodNaN") ||
+  isZod(s, "ZodSymbol") ||
+  isZod(s, "ZodNever") ||
+  isZod(s, "ZodFile") ||
+  isZod(s, "ZodTemplateLiteral");
 
 // Every unwrap and every consumed segment costs one step — generous for any
 // real path, but it bounds pathological wrapper towers.
@@ -424,7 +433,7 @@ export const schemaHasPath = (schema: z.ZodType, path: string): boolean => {
     if (inner !== null) return walk(inner, segments, budget - 1);
     const [head, ...rest] = segments;
     if (head === undefined) return true;
-    if (s instanceof z.ZodObject) {
+    if (isZod(s, "ZodObject")) {
       const shape: Readonly<Record<string, z.ZodType | undefined>> = s.shape;
       // Own-key read: a bare index would walk the prototype chain, so
       // "constructor" would resolve to Object's constructor and read as a
@@ -436,9 +445,9 @@ export const schemaHasPath = (schema: z.ZodType, path: string): boolean => {
       // A loose/catchall object accepts keys beyond the shape (a ZodNever
       // catchall — strictObject — rejects them like a closed shape does).
       const catchall = s.def.catchall;
-      return catchall !== undefined && !(catchall instanceof z.ZodNever);
+      return catchall !== undefined && !isZod(catchall, "ZodNever");
     }
-    if (s instanceof z.ZodArray) {
+    if (isZod(s, "ZodArray")) {
       return typeof head === "number"
         ? walk(s.element as z.ZodType, rest, budget - 1)
         : false;
@@ -463,25 +472,25 @@ export const schemaAllowsKindChangeAt = (
   path: string,
 ): boolean => {
   const flexible = (s: z.ZodType): boolean =>
-    s instanceof z.ZodUnion ||
-    s instanceof z.ZodDiscriminatedUnion ||
-    s instanceof z.ZodPipe ||
-    s instanceof z.ZodAny ||
-    s instanceof z.ZodUnknown ||
-    s instanceof z.ZodLazy ||
-    s instanceof z.ZodCatch ||
+    isZod(s, "ZodUnion") ||
+    isZod(s, "ZodDiscriminatedUnion") ||
+    isZod(s, "ZodPipe") ||
+    isZod(s, "ZodAny") ||
+    isZod(s, "ZodUnknown") ||
+    isZod(s, "ZodLazy") ||
+    isZod(s, "ZodCatch") ||
     (s.def as Readonly<{ coerce?: boolean }>).coerce === true;
   // Optional/nullable/default/readonly/nonoptional are transparent to the
   // kind question; a pipe or catch is itself an answer, so it stays.
   const strip = (s: z.ZodType): z.ZodType => {
-    if (s instanceof z.ZodOptional || s instanceof z.ZodNullable) {
+    if (isZod(s, "ZodOptional") || isZod(s, "ZodNullable")) {
       return strip(s.unwrap() as z.ZodType);
     }
     if (
-      s instanceof z.ZodDefault ||
-      s instanceof z.ZodPrefault ||
-      s instanceof z.ZodReadonly ||
-      s instanceof z.ZodNonOptional
+      isZod(s, "ZodDefault") ||
+      isZod(s, "ZodPrefault") ||
+      isZod(s, "ZodReadonly") ||
+      isZod(s, "ZodNonOptional")
     ) {
       return strip(s.def.innerType as z.ZodType);
     }
@@ -497,7 +506,7 @@ export const schemaAllowsKindChangeAt = (
     if (flexible(node)) return true;
     const [head, ...rest] = segments;
     if (head === undefined) return false;
-    if (node instanceof z.ZodObject) {
+    if (isZod(node, "ZodObject")) {
       const shape: Readonly<Record<string, z.ZodType | undefined>> =
         node.shape;
       const child = Object.hasOwn(shape, String(head))
@@ -505,16 +514,16 @@ export const schemaAllowsKindChangeAt = (
         : undefined;
       return child === undefined ? true : walk(child, rest, budget - 1);
     }
-    if (node instanceof z.ZodArray) {
+    if (isZod(node, "ZodArray")) {
       return typeof head === "number"
         ? walk(node.element as z.ZodType, rest, budget - 1)
         : true;
     }
-    if (node instanceof z.ZodTuple && typeof head === "number") {
+    if (isZod(node, "ZodTuple") && typeof head === "number") {
       const item = node.def.items[head] as z.ZodType | undefined;
       return item === undefined ? true : walk(item, rest, budget - 1);
     }
-    if (node instanceof z.ZodRecord) {
+    if (isZod(node, "ZodRecord")) {
       return walk(node.valueType as z.ZodType, rest, budget - 1);
     }
     // A container kind the walk does not model: it cannot judge.
@@ -560,17 +569,17 @@ const optionClaims = (
     return inner === null ? s : strip(inner);
   };
   const node = strip(option);
-  if (!(node instanceof z.ZodObject)) return false;
+  if (!isZod(node, "ZodObject")) return false;
   const shape: Readonly<Record<string, z.ZodType | undefined>> = node.shape;
   const at = Object.hasOwn(shape, discriminator)
     ? shape[discriminator]
     : undefined;
   if (at === undefined) return false;
   const leaf = strip(at);
-  if (leaf instanceof z.ZodLiteral) {
+  if (isZod(leaf, "ZodLiteral")) {
     return (leaf.def.values as readonly unknown[]).includes(tag);
   }
-  if (leaf instanceof z.ZodEnum) {
+  if (isZod(leaf, "ZodEnum")) {
     return Object.values(leaf.def.entries as Record<string, unknown>).includes(
       tag,
     );
@@ -600,35 +609,35 @@ export const fieldSchemaForIntrospection = (
     // "2025" as a number, and looking only a string segment up here made a
     // digit key no key at all (no emptyValue, no clearable, and below in
     // containerKindAt an array created where the schema states a record).
-    if (s instanceof z.ZodObject) {
+    if (isZod(s, "ZodObject")) {
       const shape: Readonly<Record<string, z.ZodType | undefined>> = s.shape;
       const key = String(segment);
       return Object.hasOwn(shape, key) ? (shape[key] ?? null) : null;
     }
-    if (s instanceof z.ZodArray && typeof segment === "number") {
+    if (isZod(s, "ZodArray") && typeof segment === "number") {
       return s.element as z.ZodType;
     }
-    if (s instanceof z.ZodTuple && typeof segment === "number") {
+    if (isZod(s, "ZodTuple") && typeof segment === "number") {
       return (s.def.items[segment] as z.ZodType | undefined) ?? null;
     }
     // Every record key shares one value schema, and the walk reads keys
     // as strings, so a numeric segment is a key here too (z.record(
     // z.number(), ...) parses "5" as a key at runtime).
-    if (s instanceof z.ZodRecord) {
+    if (isZod(s, "ZodRecord")) {
       return s.valueType as z.ZodType;
     }
     // An intersection's keys live on either side; the left side answers
     // first, the way zod merges them.
-    if (s instanceof z.ZodIntersection) {
+    if (isZod(s, "ZodIntersection")) {
       return (
         childOf(s.def.left as z.ZodType, segment, holder) ??
         childOf(s.def.right as z.ZodType, segment, holder)
       );
     }
-    if (s instanceof z.ZodDiscriminatedUnion || s instanceof z.ZodUnion) {
+    if (isZod(s, "ZodDiscriminatedUnion") || isZod(s, "ZodUnion")) {
       const options = s.def.options as readonly z.ZodType[];
       const discriminator =
-        s instanceof z.ZodDiscriminatedUnion ? s.def.discriminator : null;
+        isZod(s, "ZodDiscriminatedUnion") ? s.def.discriminator : null;
       const tag =
         discriminator !== null && typeof holder === "object" && holder !== null
           ? (holder as Record<string, unknown>)[discriminator]
@@ -698,16 +707,16 @@ export const isObjectSchemaAt = (schema: z.ZodType, path: string): boolean => {
   };
   const node = strip(sub);
   return !(
-    node instanceof z.ZodUnion ||
-    node instanceof z.ZodDiscriminatedUnion ||
-    node instanceof z.ZodRecord ||
-    node instanceof z.ZodMap ||
-    node instanceof z.ZodSet ||
-    node instanceof z.ZodArray ||
-    node instanceof z.ZodTuple ||
-    node instanceof z.ZodAny ||
-    node instanceof z.ZodUnknown ||
-    node instanceof z.ZodCustom ||
+    isZod(node, "ZodUnion") ||
+    isZod(node, "ZodDiscriminatedUnion") ||
+    isZod(node, "ZodRecord") ||
+    isZod(node, "ZodMap") ||
+    isZod(node, "ZodSet") ||
+    isZod(node, "ZodArray") ||
+    isZod(node, "ZodTuple") ||
+    isZod(node, "ZodAny") ||
+    isZod(node, "ZodUnknown") ||
+    isZod(node, "ZodCustom") ||
     isLeafSchema(node)
   );
 };
@@ -740,18 +749,18 @@ export const containerKindAt =
     const step = (s: z.ZodType, segment: PathSegment): z.ZodType | null => {
       const inner = unwrapAll(s);
       // A digit key is a key: see fieldSchemaForIntrospection.
-      if (inner instanceof z.ZodObject) {
+      if (isZod(inner, "ZodObject")) {
         const shape: Readonly<Record<string, z.ZodType | undefined>> = inner.shape;
         const key = String(segment);
         return Object.hasOwn(shape, key) ? (shape[key] ?? null) : null;
       }
-      if (inner instanceof z.ZodArray && typeof segment === "number") {
+      if (isZod(inner, "ZodArray") && typeof segment === "number") {
         return inner.element as z.ZodType;
       }
-      if (inner instanceof z.ZodTuple && typeof segment === "number") {
+      if (isZod(inner, "ZodTuple") && typeof segment === "number") {
         return (inner.def.items[segment] as z.ZodType | undefined) ?? null;
       }
-      if (inner instanceof z.ZodRecord) {
+      if (isZod(inner, "ZodRecord")) {
         return inner.valueType as z.ZodType;
       }
       return null;
@@ -762,10 +771,10 @@ export const containerKindAt =
     );
     if (sub === null) return null;
     const inner = unwrapAll(sub);
-    if (inner instanceof z.ZodArray || inner instanceof z.ZodTuple) {
+    if (isZod(inner, "ZodArray") || isZod(inner, "ZodTuple")) {
       return "array";
     }
-    if (inner instanceof z.ZodObject || inner instanceof z.ZodRecord) {
+    if (isZod(inner, "ZodObject") || isZod(inner, "ZodRecord")) {
       return "record";
     }
     return null;
@@ -783,13 +792,13 @@ const containerUnder = (
   s: z.ZodType,
 ): z.ZodObject | z.ZodArray | null => {
   if (hasChecks(s)) return null;
-  if (s instanceof z.ZodObject || s instanceof z.ZodArray) return s;
-  if (s instanceof z.ZodOptional || s instanceof z.ZodNullable) {
+  if (isZod(s, "ZodObject") || isZod(s, "ZodArray")) return s;
+  if (isZod(s, "ZodOptional") || isZod(s, "ZodNullable")) {
     return containerUnder(s.unwrap() as z.ZodType);
   }
-  return s instanceof z.ZodDefault ||
-    s instanceof z.ZodPrefault ||
-    s instanceof z.ZodReadonly
+  return isZod(s, "ZodDefault") ||
+    isZod(s, "ZodPrefault") ||
+    isZod(s, "ZodReadonly")
     ? containerUnder(s.def.innerType as z.ZodType)
     : null;
 };
@@ -800,7 +809,7 @@ export const fieldSchemaAtPath = (
 ): z.ZodType | null =>
   parsePath(path).reduce<z.ZodType | null>((level, segment: PathSegment) => {
     const current = level === null ? null : containerUnder(level);
-    if (current instanceof z.ZodObject && typeof segment === "string") {
+    if (isZod(current, "ZodObject") && typeof segment === "string") {
       const shape: Readonly<Record<string, z.ZodType | undefined>> =
         current.shape;
       // Own-key read, like every other walk in the library: a bare index
@@ -811,7 +820,7 @@ export const fieldSchemaAtPath = (
       // fields mapped onto validateField) are the realistic entry point.
       return Object.hasOwn(shape, segment) ? (shape[segment] ?? null) : null;
     }
-    if (current instanceof z.ZodArray && typeof segment === "number") {
+    if (isZod(current, "ZodArray") && typeof segment === "number") {
       return current.element as z.ZodType;
     }
     return null;
