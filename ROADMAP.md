@@ -220,18 +220,16 @@ the CLI from two UI targets to six, and make the docs match.
 ## Toward 1.0
 
 Where this stands: 0.18.0 (2026-09-17) was declared the last release with
-breaking changes before 1.0, with 1.0 to follow one dogfood cycle of the
-aviation twin app. Since then 0.19 through 0.22 each carried `### Changed`
-entries (array ops take array paths only, bound components type their
-`path` by value, `persistForm`'s apply mode respelled). They were corrections
-the reviews demanded rather than redesigns, but they mean the soak has not
-started. 1.0 is cut when all of the following hold, in this order:
+breaking changes before 1.0. Since then 0.19 through 0.22 each carried
+`### Changed` entries (array ops take array paths only, bound components
+type their `path` by value, `persistForm`'s apply mode respelled). They were
+corrections the reviews demanded rather than redesigns, but they mean the
+soak could not start before 0.23.0. 1.0 is cut when all of the following hold, in this order:
 
 - **One full release cycle with no `### Changed` or `### Breaking` entry in
   either package.** `### Added` and `### Fixed` are fine. The cycle started
   with 0.23.0 (2026-10-22: the `useFieldArray` parity additions and the
-  schema-decided container rule) and counts once the twin app has
-  upgraded to it.
+  schema-decided container rule).
 - **A public API freeze list, written down.** Done (2026-10-22):
   [Public API and stability](./docs/documentation/api/stability.md) lists
   every export of the three library entries from the built declarations,

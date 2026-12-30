@@ -93,8 +93,7 @@ const commands = [
   // examples/src/forms/FlightSearchLive.tsx. The --config fixture adds the
   // per-field component overrides (fields): origin/destination are plain
   // ICAO strings whose suggestion list is DATA, so they upgrade to
-  // autocomplete and the component takes originOptions/destinationOptions —
-  // the twin project's exact page, generated.
+  // autocomplete and the component takes originOptions/destinationOptions.
   [
     "examples/src/generated/flightSearchSchema.ts",
     "--export",

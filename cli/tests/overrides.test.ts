@@ -284,7 +284,7 @@ const generateSingle = (
 };
 
 // A consumer page proving the options props are REQUIRED and typed
-// readonly string[], the twin's page shape (data-driven airport list).
+// readonly string[], as a page with a data-driven airport list passes them.
 const writeConsumer = (dir: string): string => {
   const file = path.join(dir, "OverridesPage.tsx");
   fs.writeFileSync(

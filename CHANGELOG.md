@@ -1905,7 +1905,7 @@ August 6 outage and the version never reached npm. No code changes.
 
 - **Per-field component overrides — `fields` in `formstand.config.ts`,
   with an `autocomplete` flavor and a generated options prop.** The
-  motivating case (straight from the dogfood project): an ICAO airport
+  motivating case: an ICAO airport
   field is a plain `z.string()` whose suggestion list is DATA — an airport
   list, not a zod enum — so the CLI emitted a bare text input and the page
   hand-swapped it for the kit's autocomplete on every regeneration. Now
@@ -1956,8 +1956,7 @@ August 6 outage and the version never reached npm. No code changes.
   config shape is a discriminated union so future flavors (textarea,
   slider, ...) slot in. The playground's flight-search demo now generates
   its origin/destination ICAO fields through the override (the suggestion
-  list passed by the page), making the dogfood project's exact page real
-  CLI output.
+  list passed by the page).
 - **`--live` — live/no-submit scaffold mode** (config key `live`). For
   forms nothing ever submits (a map or preview re-rendering from every
   value change): the submit scaffold — `handleSubmit`, the submit button,
@@ -1982,7 +1981,7 @@ August 6 outage and the version never reached npm. No code changes.
   `form: Form<typeof schema>` and it stops creating its own form; the
   `useForm` scaffold is still emitted, as an exported `use{Name}Form()`
   hook the page calls — so one instance can feed the generated UI and any
-  other consumer (the dogfood case: a page-level form driving a map AND
+  other consumer (for example, a page-level form driving a map AND
   the form UI). In `--layout module` the component takes the same prop for
   its shell (submit/subscription) while the field hooks stay pre-wired to
   the module singleton — the emitted props comment says to pass that

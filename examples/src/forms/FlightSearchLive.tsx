@@ -13,7 +13,7 @@ import {
 // is fed exclusively by `onValuesChange` (the generated component's
 // form.watchValues subscription, not a render-side hook), so the JSON dump
 // updating per keystroke IS the proof that the live channel works. One
-// instance, two consumers, no submit anywhere: the twin's map-driven case
+// instance, two consumers, no submit anywhere: the map-driven case
 // in miniature.
 //
 // origin/destination additionally ride the config `fields` autocomplete
