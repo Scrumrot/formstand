@@ -1,0 +1,54 @@
+# Typechecks freshly generated kit output against every supported kit major's
+# real declarations (cli/matrix). The CLI suite checks the same output against
+# hand-written stubs, which cannot notice when a kit's types and the stub part
+# ways. A workflow of its own because it installs seven kits side by side:
+# it runs when something that shapes the output changes, not on every push.
+# The publish workflow runs it again, unconditionally, before a CLI release.
+name: Kit matrix
+
+on:
+  pull_request:
+    paths:
+      - "cli/src/**"
+      - "cli/matrix/**"
+      - "cli/tests/fixtures/**"
+      - "cli/package-lock.json"
+      # Generated files compile against the library source.
+      - "src/**"
+      - "package-lock.json"
+      - ".github/workflows/kit-matrix.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            cli/package-lock.json
+            cli/matrix/package-lock.json
+
+      # react, zod and the library source resolve from the repo root.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install CLI dependencies
+        run: npm ci
+        working-directory: cli
+
+      - name: Install the kit majors
+        run: npm ci
+        working-directory: cli/matrix
+
+      - name: Typecheck generated output against every kit major
+        run: npm run matrix
+        working-directory: cli

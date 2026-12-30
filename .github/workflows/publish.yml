@@ -97,6 +97,16 @@ jobs:
         run: npm ci
         working-directory: cli
 
+      # The docs promise every supported kit major is typechecked before a
+      # release ships; this step is what keeps that true.
+      - name: Install the kit majors
+        run: npm ci
+        working-directory: cli/matrix
+
+      - name: Typecheck generated output against every kit major
+        run: npm run matrix
+        working-directory: cli
+
       # prepublishOnly runs typecheck + test + build before the publish.
       - name: Publish formstand-cli
         run: npm publish --provenance

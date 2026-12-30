@@ -49,8 +49,9 @@ fallback, and any leaked access token becomes useless for publishing.
 4. Tag: `git tag cli-vX.Y.Z`.
 5. Push: `git push && git push origin cli-vX.Y.Z` — the workflow first
    verifies the tag matches `cli/package.json`'s `version` (a mismatch fails
-   the run before anything publishes), then publishes from `cli/` (its
-   `prepublishOnly` runs typecheck, tests, and build).
+   the run before anything publishes), then typechecks generated output
+   against every supported kit major (`npm run matrix`), then publishes from
+   `cli/` (its `prepublishOnly` runs typecheck, tests, and build).
 6. `gh release create cli-vX.Y.Z --title "formstand-cli vX.Y.Z"`.
 
 ## Manual fallback
