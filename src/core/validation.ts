@@ -530,10 +530,11 @@ const hasChecks = (s: z.ZodType): boolean => {
 
 // Walk the schema along a dot path so field-level validation can parse just
 // that field instead of the whole form. Returns null (meaning: fall back to a
-// full-form parse) unless every *traversed* level is a plain ZodObject or
-// ZodArray with no checks — a refinement on a traversed level could target
+// full-form parse) unless every *traversed* level is a ZodObject or
+// ZodArray with no checks, bare or under check-free wrappers
+// (containerUnder) — a refinement on a traversed level could target
 // this field's path, so extraction would miss or fail to clear its errors.
-// Wrappers (optional/nullable/default/pipe/union/record/...) also bail: their
+// Everything else (pipe/catch/union/record/...) also bails: its outcome or its
 // error keying differs from a direct parse of the inner value. The leaf itself
 // may carry any checks — they belong to the field.
 // The subschema at `path` for INTROSPECTION (useField's emptyValue and
@@ -770,12 +771,35 @@ export const containerKindAt =
     return null;
   };
 
+// The object or array a path steps into, under the wrappers that only decide
+// what an ABSENT container means (optional, nullable, default, prefault) or
+// only act on what came out (readonly). A field is parsed alone only when its
+// slot exists (slotAtPath), so by then the container is really there and the
+// wrapper has nothing left to say. Stopping at the wrapper sent every field
+// of an optional section to the full parse, which ran the async rules of its
+// siblings. Null when any layer carries a check, which could target the path,
+// or is anything else (catch and pipe change the outcome, unions the shape).
+const containerUnder = (
+  s: z.ZodType,
+): z.ZodObject | z.ZodArray | null => {
+  if (hasChecks(s)) return null;
+  if (s instanceof z.ZodObject || s instanceof z.ZodArray) return s;
+  if (s instanceof z.ZodOptional || s instanceof z.ZodNullable) {
+    return containerUnder(s.unwrap() as z.ZodType);
+  }
+  return s instanceof z.ZodDefault ||
+    s instanceof z.ZodPrefault ||
+    s instanceof z.ZodReadonly
+    ? containerUnder(s.def.innerType as z.ZodType)
+    : null;
+};
+
 export const fieldSchemaAtPath = (
   schema: z.ZodType,
   path: string,
 ): z.ZodType | null =>
-  parsePath(path).reduce<z.ZodType | null>((current, segment: PathSegment) => {
-    if (current === null || hasChecks(current)) return null;
+  parsePath(path).reduce<z.ZodType | null>((level, segment: PathSegment) => {
+    const current = level === null ? null : containerUnder(level);
     if (current instanceof z.ZodObject && typeof segment === "string") {
       const shape: Readonly<Record<string, z.ZodType | undefined>> =
         current.shape;
