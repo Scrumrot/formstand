@@ -48,11 +48,20 @@ import { gzipSync } from "node:zlib";
 // parse re-runs on live values; text an input cannot read is form state that
 // every validation pass reports): about 1.6 kB on each entry before
 // minification, to 27.9 kB ESM and 27.5 kB CJS.
+//
+// Raised again the same day for the formstand/core entry. Its code moved into
+// chunks shared with the main entry, in CJS as well (one copy of the core,
+// see tsup.config.ts), and split files compress a little worse and carry
+// their own import lines: 28.4 kB ESM and 29.0 kB CJS for the same code.
+// The nested entries (core, devtools, testing) import `../chunk-*`, which this
+// script used to miss: devtools and testing did not grow, their shared chunks
+// are counted now.
 const BUDGETS = [
-  { label: "formstand (ESM)", file: "dist/index.js", budget: 29_000 },
-  { label: "formstand (CJS)", file: "dist/index.cjs", budget: 28_600 },
-  { label: "formstand/devtools", file: "dist/devtools/index.js", budget: 3_600 },
-  { label: "formstand/testing", file: "dist/testing/index.js", budget: 900 },
+  { label: "formstand (ESM)", file: "dist/index.js", budget: 30_000 },
+  { label: "formstand (CJS)", file: "dist/index.cjs", budget: 30_700 },
+  { label: "formstand/core", file: "dist/core/index.js", budget: 18_600 },
+  { label: "formstand/devtools", file: "dist/devtools/index.js", budget: 4_100 },
+  { label: "formstand/testing", file: "dist/testing/index.js", budget: 980 },
   {
     label: "playground first load (JS)",
     glob: { dir: "examples/dist/assets", prefix: "index-", suffix: ".js" },
@@ -87,7 +96,7 @@ const staticImports = (file) => {
   const source = fs.readFileSync(file, "utf8");
   const dir = path.dirname(file);
   return [
-    ...source.matchAll(/(?:from|import|require\()\s*["'`](\.\/[^"'`]+)["'`]/g),
+    ...source.matchAll(/(?:from|import|require\()\s*["'`](\.{1,2}\/[^"'`]+)["'`]/g),
   ]
     .map(([, sibling]) => path.join(dir, sibling))
     .filter((sibling) => fs.existsSync(sibling));

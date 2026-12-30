@@ -6,6 +6,9 @@ export default defineConfig({
     alias: {
       // Subpath first: a bare string alias rewrites the PREFIX, so the
       // more specific entry must win before "formstand" swallows it.
+      "formstand/core": fileURLToPath(
+        new URL("./src/core/index.ts", import.meta.url),
+      ),
       "formstand/testing": fileURLToPath(
         new URL("./src/testing/index.ts", import.meta.url),
       ),

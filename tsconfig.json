@@ -23,6 +23,7 @@
       // The examples smoke test pulls examples/src files (which import the
       // published name) into the root typecheck.
       "formstand": ["./src/index.ts"],
+      "formstand/core": ["./src/core/index.ts"],
       "formstand/devtools": ["./src/devtools/index.ts"],
       // Pin React's types to the root copy for the whole compilation: the
       // examples files would otherwise resolve examples/node_modules'
