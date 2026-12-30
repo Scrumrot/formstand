@@ -39,7 +39,7 @@ The other kits have exactly one supported major each, so `chakra@3`, `mantine@9`
 
 **`antd`** binds antd's inputs as plain controlled components. antd's own `Form` and `Form.Item` are **never** emitted, because they are a second form-state store and formstand owns the state. `Input` covers text, number, and date; `Select` covers enums (antd ships no native `<select>`, so this is the one value-shaped adapter in the backend, with `id={path}` so formstand's focus helpers can reach it); `Checkbox` covers booleans, chosen over `Switch` because `Switch` has no `onBlur` at all. With no `Form.Item` there is no built-in error slot, so controls paint `status="error"` and render a `Typography.Text type="danger"` line.
 
-All four stateful kit backends (mui, chakra, mantine, antd) share the same raw-text-preserving number binding, an inline `useNumberText` hook mirroring formstand's own [`useNumberInput`](../api/components#usenumberinput-field). Typing `85000.50` never gets reparsed into `8500050` halfway through.
+All four stateful kit backends (mui, chakra, mantine, antd) share the same raw-text-preserving number binding: a small `useNumberText` hook over formstand's own [`useNumberInput`](../api/components#usenumberinput-field-options), so a fix to its rules arrives with a library upgrade. Typing `85000.50` never gets reparsed into `8500050` halfway through.
 
 ## Compare them side by side
 

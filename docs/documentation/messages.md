@@ -4,7 +4,7 @@ Where an error's text comes from, how to change it for one field or a whole app,
 
 ## Who owns the text
 
-formstand stores a message as a plain string. `ErrorMap` is `Readonly<Record<string, readonly string[]>>`: a path, and the messages at it in the order validation produced them. The library never writes a message of its own into that map. Every string in the schema channel comes from zod (the schema's own text, or zod's default for the check), and every string in the server channel comes from your code (`setError`, `addErrors`, `setErrors`). `field.firstError` and `useFormError` read them back unchanged.
+formstand stores a message as a plain string. `ErrorMap` is `Readonly<Record<string, readonly string[]>>`: a path, and the messages at it in the order validation produced them. The library never writes a message of its own into that map. Every string in the schema channel comes from zod (the schema's own text, or zod's default for the check; text a number or masked input could not read is put to the field's schema for its words), and every string in the server channel comes from your code (`setError`, `addErrors`, `setErrors`). `field.firstError` and `useFormError` read them back unchanged.
 
 That is the decision, and it is deliberate: messages stay strings, and the schema stays the single place validation text lives. A richer error object (a code plus parameters) would move the translation problem into the library and give every consumer a second thing to map; the pattern below gets the same result with the string the schema already carries.
 

@@ -94,7 +94,7 @@ const next = async () => {
 
 ## Masked and formatted inputs
 
-Phone numbers, currency, percentages, anything with a display format: they all hit the same wall number inputs do: a naive controlled input re-renders the canonical format on every keystroke and eats the separators mid-entry. `useMaskedInput` is `useNumberInput`'s raw-text pattern for any parsed/formatted value: partial entries stay visible without touching the form, complete entries push immediately, blur snaps to the canonical format, and an external write (`reset`, `adoptValues`) wins over local text.
+Phone numbers, currency, percentages, anything with a display format: they all hit the same wall number inputs do: a naive controlled input re-renders the canonical format on every keystroke and eats the separators mid-entry. `useMaskedInput` is `useNumberInput`'s raw-text pattern for any parsed/formatted value: partial entries stay visible without touching the form value, complete entries push immediately, blur snaps a complete entry to the canonical format, and an external write (`reset`, `adoptValues`) wins over the text.
 
 ```tsx
 import { useMaskedInput, type MaskedParse } from "formstand";
@@ -103,7 +103,7 @@ const parsePhone = (text: string): MaskedParse<string> => {
   const digits = text.replace(/\D/g, "");
   if (text.trim() === "") return { kind: "empty" };
   if (digits.length === 10) return { kind: "value", value: digits };
-  return { kind: "invalid" };  // partial, kept as local text
+  return { kind: "invalid" };  // partial: stays visible, blocks submit
 };
 const formatPhone = (d: string) => `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`;
 
@@ -113,7 +113,7 @@ const input = useMaskedInput(phone, { parse: parsePhone, format: formatPhone });
 <input type="tel" inputMode="tel" {...input} />
 ```
 
-The form always holds the PARSED value (the ten digits, the number of cents), never the display text, so the schema validates real data. `"empty"` follows the text binding's clearing rule: it writes the field's `emptyValue` when the field is clearable (optional, nullable, or defaulted) or holds a non-string value such as a masked number or date, and `""` for a required string, so the field reads clean against a `""` initial and reports the author's `min(1)` message rather than zod's "expected string, received undefined".
+The form always holds the PARSED value (the ten digits, the number of cents), never the display text, so the schema validates real data. An `"invalid"` entry makes the field invalid until it parses, so a half-typed number is never submitted as the old value or as missing. The error uses the schema's words for the text; return `{ kind: "invalid", message: "ten digits" }` to choose them. `"empty"` follows the text binding's clearing rule: it writes the field's `emptyValue` when the field is clearable (optional, nullable, or defaulted) or holds a non-string value such as a masked number or date, and `""` for a required string, so the field reads clean against a `""` initial and reports the author's `min(1)` message rather than zod's "expected string, received undefined".
 
 ## Optimistic update with rollback
 

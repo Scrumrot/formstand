@@ -439,22 +439,21 @@ describe("generated components", () => {
     expect(plain.leafFree.code).not.toContain("as unknown as FormValues");
   });
 
-  // The four stateful kit backends emit the inline useNumberText hook (the
-  // raw-text number binding mirroring formstand's useNumberInput) and route
-  // their number adapters through it, a plain reparsing builder would eat
+  // The four stateful kit backends route their number adapters through
+  // formstand's own useNumberInput (never a copy, so a fix to its rules
+  // reaches generated forms with a library upgrade), a plain reparsing builder would eat
   // the "." of "85000.50" and the "-" of "-5" as they're typed. shadcn's
   // number input stays the stateless type="number" builder.
-  it("kit number bindings are raw-text hooks, emitted inline", () => {
+  it("kit number bindings go through the library's raw-text hook", () => {
     [mui, chakra, mantine, antd].forEach(({ profile }) => {
       expect(profile.code).toContain(
         "const useNumberText = <T extends number | null | undefined>(",
       );
       expect(profile.code).toContain("...useNumberText(field),");
+      expect(profile.code).toContain("= useNumberInput(");
+      expect(profile.code).not.toContain("parseNumberText");
       expect(profile.code).toContain(
-        "setEdit({ raw: text, pushed: parsed.value });",
-      );
-      expect(profile.code).toContain(
-        `import { useState, type ChangeEvent } from "react";`,
+        `import type { ChangeEvent } from "react";`,
       );
     });
     expect(shadcn.profile.code).not.toContain("useNumberText");

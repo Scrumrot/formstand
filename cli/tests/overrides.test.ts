@@ -404,7 +404,7 @@ describe("single-file overrides emission", () => {
     expect(mui.code).toContain("  type TextFieldProps,");
     expect(mui.code).toContain("helperText={fieldError(field) ?? description}");
     expect(mui.code).toContain("  Autocomplete,");
-    expect(mui.code).toContain("type SyntheticEvent } from \"react\";");
+    expect(mui.code).toContain("import type { ChangeEvent, SyntheticEvent } from \"react\";");
     // The overridden enum renders the combobox, not a Select/MenuItem list.
     expect(mui.code).toContain('path={"aircraft"}');
     expect(mui.code).toContain('options={["C172", "SR22", "PC12"]}');

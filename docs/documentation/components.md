@@ -171,10 +171,11 @@ The paths tuple is part of the hook contract: it expands to exactly that many `u
 A controlled `<input type="number">` coerces away intermediate text like `-` or `1e` mid-keystroke. `NumberField` avoids this by rendering a `type="text"` input with `inputMode="decimal"` and keeping the raw text locally while you type:
 
 - Each keystroke that parses to a **finite** number is pushed to the form immediately.
-- Partial entries (`-`, `1e`) are kept as local text and the form value is left untouched. A trailing decimal point (`1.`) keeps its text while the form already holds `1`.
+- Text that is not a number (`-`, `1e`, `24O0` with a letter O) stays visible and the form value is left untouched. While it stands the field is invalid: `submit` is refused rather than sending the last good value from behind it, and leaving the field shows the error. A trailing decimal point (`1.`) keeps its text while the form already holds `1`.
 - Whitespace-only text counts as **empty** and writes the field's `emptyValue` (`Number("  ")` would otherwise be `0`).
 - `Infinity` is rejected, kept as text and never pushed.
-- On blur, the display snaps to the canonical form value.
+- On blur, a number snaps to its canonical form; text that is not a number stays, so a one-character typo can be corrected.
+- The error's words come from the field's schema (`z.number({ error: "enter a number" })`, or zod's default). Pass `invalidMessage` to `NumberField`, or as `useNumberInput(field, { invalidMessage })`, to override them.
 - If something else writes the field while you're typing (`reset`, `adoptValues`, another component), the external value wins and the input updates immediately.
 
 ## Empty values: `null` vs `undefined`

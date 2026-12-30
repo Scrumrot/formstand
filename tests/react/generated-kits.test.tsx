@@ -107,6 +107,13 @@ const expectNumberEditing = (ui: ReactElement): void => {
   fireEvent.blur(salary);
   expect(salary.value).toBe("-5");
 
+  // Text that is not a number survives blur and reads as an error, instead
+  // of snapping back to the last good value.
+  fireEvent.change(salary, { target: { value: "24O0" } });
+  fireEvent.blur(salary);
+  expect(salary.value).toBe("24O0");
+  expect(screen.getByText("salary required")).not.toBeNull();
+
   expect(console.error).not.toHaveBeenCalled();
 };
 

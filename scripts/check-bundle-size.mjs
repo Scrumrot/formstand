@@ -43,9 +43,14 @@ import { gzipSync } from "node:zlib";
 // passes under them, the debounced validation watches for a rebase, the
 // blank a pipe takes is judged per blank): about 0.7 kB on each entry, to
 // 25.7 kB ESM and 25.4 kB CJS.
+//
+// Raised on 2026-12-30 for the two async and unreadable-text fixes (a full
+// parse re-runs on live values; text an input cannot read is form state that
+// every validation pass reports): about 1.6 kB on each entry before
+// minification, to 27.9 kB ESM and 27.5 kB CJS.
 const BUDGETS = [
-  { label: "formstand (ESM)", file: "dist/index.js", budget: 26_900 },
-  { label: "formstand (CJS)", file: "dist/index.cjs", budget: 26_600 },
+  { label: "formstand (ESM)", file: "dist/index.js", budget: 29_000 },
+  { label: "formstand (CJS)", file: "dist/index.cjs", budget: 28_600 },
   { label: "formstand/devtools", file: "dist/devtools/index.js", budget: 3_600 },
   { label: "formstand/testing", file: "dist/testing/index.js", budget: 900 },
   {

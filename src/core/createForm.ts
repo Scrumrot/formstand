@@ -26,7 +26,12 @@ import type {
 } from "./fieldPath";
 import type { ValidationMode } from "./mode";
 import { getAtPath, hasOwnSlot, setAtPath, slotAtPath } from "./path";
-import type { BoolMap, ErrorMap, FormState } from "./types";
+import type {
+  BoolMap,
+  ErrorMap,
+  FormState,
+  UnreadableInput,
+} from "./types";
 import {
   type FieldValidationResult,
   type FieldsValidationResult,
@@ -43,6 +48,7 @@ import {
   schemaHasPath,
   validateAsync,
   validateSync,
+  wordsForUnreadable,
 } from "./validation";
 
 export type ReadonlyStoreApi<T> = Pick<
@@ -243,6 +249,15 @@ export type Form<
   // The patch type omits `errors`: the merged map is derived from
   // schemaErrors/serverErrors, so writing it directly is unrepresentable for
   // TS callers (plain-JS writes are ignored with a warning).
+  // Record text an input shows but could not read as a value (null clears
+  // it). While it stands, validation reports the path as invalid, so submit
+  // is refused instead of sending the last readable value from behind it.
+  // The returned function releases this entry wherever an array op has moved
+  // it since, which a path cannot do; an unmounting input calls it.
+  setUnreadable: (
+    path: FieldPath<z.input<TSchema>, D>,
+    input: UnreadableInput | null,
+  ) => () => void;
   updateState: (
     updater: (
       state: FormState<z.input<TSchema>>,
@@ -621,26 +636,31 @@ const errorChannels = (
 // path or below go (that subtree was replaced), entries at ancestors go too
 // (container verdicts are stale), and a runtime "" path (the imperative
 // surface is string-typed) releases everything.
-const releaseSpine = (server: ErrorMap, path: string): ErrorMap =>
-  path === ""
-    ? emptyErrors
-    : releaseAncestorEntries(omitScope(server, [path]), path);
+const releaseSpine = <V>(
+  map: Readonly<Record<string, V>>,
+  path: string,
+): Readonly<Record<string, V>> =>
+  path === "" ? {} : releaseAncestorEntries(omitScope(map, [path]), path);
 
 // A bulk values write releases only the verdicts whose value slice actually
 // changed — a server error on an untouched field survives a setValues that
 // rewrites its siblings. The "" entry compares the whole values object, so
 // any change releases a form-level verdict.
-const releaseChangedSlices = (
-  server: ErrorMap,
+const releaseChangedSlices = <V>(
+  map: Readonly<Record<string, V>>,
   prevValues: unknown,
   nextValues: unknown,
-): ErrorMap => {
-  const entries = Object.entries(server);
+): Readonly<Record<string, V>> => {
+  const entries = Object.entries(map);
   const kept = entries.filter(([k]) =>
     valuesEqual(getAtPath(prevValues, k), getAtPath(nextValues, k)),
   );
-  return kept.length === entries.length ? server : Object.fromEntries(kept);
+  return kept.length === entries.length ? map : Object.fromEntries(kept);
 };
+
+type UnreadableMap = Readonly<Record<string, UnreadableInput>>;
+
+const noUnreadable: UnreadableMap = Object.freeze({});
 
 // D infers as a LITERAL from `options.pathDepth` (the `D extends PathDepth`
 // constraint is a union of literals, so inference stays literal); when the
@@ -678,6 +698,7 @@ export const createForm = <
     errors: emptyErrors,
     schemaErrors: emptyErrors,
     serverErrors: emptyErrors,
+    unreadable: noUnreadable,
     touched: emptyBools,
     isSubmitting: false,
     submitCount: 0,
@@ -711,6 +732,83 @@ export const createForm = <
           }),
         );
 
+  // The error lists this form wrote for unreadable text, so releasing the
+  // text can take its message along without touching an error the schema
+  // raised at the same path (a sanctioned ref cache, like subschemaCache).
+  const unreadableLists = new WeakSet<readonly string[]>();
+
+  const unreadableOf = (state: FormState<Values>): UnreadableMap =>
+    state.unreadable ?? noUnreadable;
+
+  // The errors standing for unreadable text at or under `paths` ("" is the
+  // whole form). Overlaid on the outcome of every parse: the schema only ever
+  // sees the last readable value, and would pass it.
+  const unreadableErrors = (
+    paths: readonly string[],
+    state: FormState<Values> = store.getState(),
+  ): ErrorMap =>
+    Object.fromEntries(
+      Object.entries(unreadableOf(state))
+        .filter(([key]) => paths.some((p) => p === "" || isPathOrChild(key, p)))
+        .map(([key, { text, message }]) => {
+          const list =
+            message === undefined
+              ? wordsForUnreadable(schema, key, state.values, text)
+              : [message];
+          unreadableLists.add(list);
+          return [key, list];
+        }),
+    );
+
+  const withUnreadable = <T>(
+    result: SettledValidationResult<T>,
+    state?: FormState<Values>,
+  ): SettledValidationResult<T> => {
+    const extra = unreadableErrors([""], state);
+    return Object.keys(extra).length === 0
+      ? result
+      : {
+          kind: "invalid",
+          errors: {
+            ...(result.kind === "invalid" ? result.errors : {}),
+            ...extra,
+          },
+        };
+  };
+
+  const scopedWithUnreadable = (
+    parse: ScopeParse,
+    path: string,
+  ): ScopeParse => {
+    const extra = unreadableErrors([path]);
+    return Object.keys(extra).length === 0
+      ? parse
+      : { ...parse, scoped: { ...parse.scoped, ...extra } };
+  };
+
+  // Swap the unreadable map, dropping the messages of the entries that left.
+  // `schemaErrors` is the channel as the caller is about to write it.
+  const releaseUnreadable = (
+    state: FormState<Values>,
+    next: UnreadableMap,
+    schemaErrors: ErrorMap = state.schemaErrors,
+  ): Readonly<{ unreadable: UnreadableMap; schemaErrors: ErrorMap }> => {
+    if (next === unreadableOf(state)) return { unreadable: next, schemaErrors };
+    const orphaned = new Set(
+      Object.entries(schemaErrors)
+        .filter(
+          ([key, list]) =>
+            unreadableLists.has(list) && !Object.hasOwn(next, key),
+        )
+        .map(([key]) => key),
+    );
+    return {
+      unreadable: next,
+      schemaErrors:
+        orphaned.size === 0 ? schemaErrors : omitKeys(schemaErrors, orphaned),
+    };
+  };
+
   // A full pass replaces the schema channel wholesale; the server channel is
   // untouched, which is the whole preservation story — a background pass
   // can't wipe a server verdict because it never writes that channel.
@@ -727,7 +825,9 @@ export const createForm = <
       return { kind: "pending", promise: validateAsyncOnForm() };
     }
     try {
-      const result = validateSyncLatched("", schema, store.getState().values);
+      const result = withUnreadable(
+        validateSyncLatched("", schema, store.getState().values),
+      );
       store.setState((state) => ({
         ...state,
         ...commitFullPass(
@@ -790,7 +890,7 @@ export const createForm = <
     }
     try {
       if (allViaSubschema) {
-        const merged = scopes.reduce<ErrorMap>(
+        const parsed = scopes.reduce<ErrorMap>(
           (acc, { path, scope }) =>
             scope.kind === "skip"
               ? acc
@@ -804,13 +904,14 @@ export const createForm = <
                 },
           {},
         );
+        const merged = { ...parsed, ...unreadableErrors(paths) };
         store.setState((state) => ({
           ...state,
           ...commitScopedErrors(state, merged, paths, null),
         }));
         return settledFields(merged);
       }
-      const result = validateSyncLatched("", schema, values);
+      const result = withUnreadable(validateSyncLatched("", schema, values));
       const fullErrors =
         result.kind === "invalid" ? result.errors : emptyErrors;
       const requestedErrors = pickScope(fullErrors, paths);
@@ -908,13 +1009,16 @@ export const createForm = <
     path: string,
     scope: FieldScope,
   ): Promise<ScopeParse> =>
-    scope.kind === "skip"
-      ? noScopeErrors
-      : scopeParse(
-          await validateAsync(scope.schema, scope.value),
-          path,
-          scope.viaSubschema,
-        );
+    scopedWithUnreadable(
+      scope.kind === "skip"
+        ? noScopeErrors
+        : scopeParse(
+            await validateAsync(scope.schema, scope.value),
+            path,
+            scope.viaSubschema,
+          ),
+      path,
+    );
 
   // Whether the value an async pass judged is no longer the live one. A
   // subschema scope parsed ONLY its slot, so only that slot's identity
@@ -967,7 +1071,7 @@ export const createForm = <
     const result = await validateAsync(schema, values);
     const live = store.getState().values;
     return live === values || reruns === 0 || !wanted(live)
-      ? { result, judged: values }
+      ? { result: withUnreadable(result), judged: values }
       : parseFullOnLive(live, wanted, reruns - 1);
   };
 
@@ -1047,7 +1151,7 @@ export const createForm = <
       return { kind: "pending", promise: validateFieldAsync(path) };
     }
     try {
-      const parse =
+      const parse = scopedWithUnreadable(
         scope.kind === "skip"
           ? noScopeErrors
           : scopeParse(
@@ -1058,7 +1162,9 @@ export const createForm = <
               ),
               path,
               scope.viaSubschema,
-            );
+            ),
+        path,
+      );
       store.setState((state) => ({
         ...state,
         ...commitFieldErrors(state, parse, path),
@@ -1127,7 +1233,7 @@ export const createForm = <
     const valuesAtStart = store.getState().values;
     store.setState((state) => ({ ...state, isValidatingForm: true }));
 
-    const result = await validateAsync(schema, valuesAtStart).catch(
+    const parsed = await validateAsync(schema, valuesAtStart).catch(
       (error: unknown) => {
         // A throwing refinement (a rejected fetch inside an async refine)
         // rejects the parse itself, and the rejection travels on to the
@@ -1140,6 +1246,8 @@ export const createForm = <
         throw error;
       },
     );
+
+    const result = withUnreadable(parsed);
 
     const live = store.getState();
     const stillOwns = sequences.get(FORM_SEQ_KEY) === pass;
@@ -1454,11 +1562,20 @@ export const createForm = <
     // already reading "not validating".
     disownFieldPasses(path);
     store.setState((state) => {
+      const released = releaseUnreadable(
+        state,
+        releaseAncestorEntries(
+          reKeyByArrayPath(unreadableOf(state), path, mapper),
+          path,
+        ),
+        reKeyByArrayPath(state.schemaErrors, path, mapper),
+      );
       return {
         ...state,
         values: written,
+        unreadable: released.unreadable,
         ...errorChannels(state, {
-          schemaErrors: reKeyByArrayPath(state.schemaErrors, path, mapper),
+          schemaErrors: released.schemaErrors,
           // Server entries on rows follow their rows through the index
           // mapping — a verdict on "items.1.name" is still vouched for after
           // the op moves it to "items.0.name" (that row's value didn't
@@ -1517,8 +1634,14 @@ export const createForm = <
 
     try {
       const pass = claimPass(SUBMIT_SEQ_KEY);
-      const valuesAtStart = store.getState().values;
-      const result = await validateAsync(schema, valuesAtStart);
+      const stateAtStart = store.getState();
+      const valuesAtStart = stateAtStart.values;
+      // The unreadable text is part of the snapshot this submit judges, like
+      // the values: what is typed after it started belongs to the next one.
+      const result = withUnreadable(
+        await validateAsync(schema, valuesAtStart),
+        stateAtStart,
+      );
 
       // Stale-commit contract (mirrors validateAsyncOnForm's guard): if the
       // values changed while validation was in flight (setValue/reset/
@@ -1716,27 +1839,43 @@ export const createForm = <
       // stale (or recurring, e.g. reset-restored) array reference can never
       // falsely chain against them.
       clearArrayOpsUnder(store, path);
-      store.setState((state) => ({
-        ...state,
-        values: next,
-        ...errorChannels(state, {
-          serverErrors: releaseSpine(state.serverErrors, path),
-        }),
-      }));
+      store.setState((state) => {
+        const { unreadable, schemaErrors } = releaseUnreadable(
+          state,
+          releaseSpine(unreadableOf(state), path),
+        );
+        return {
+          ...state,
+          values: next,
+          unreadable,
+          ...errorChannels(state, {
+            schemaErrors,
+            serverErrors: releaseSpine(state.serverErrors, path),
+          }),
+        };
+      });
     },
     setValues: (next) => {
       clearArrayOpsUnder(store, "");
-      store.setState((state) => ({
-        ...state,
-        values: next,
-        ...errorChannels(state, {
-          serverErrors: releaseChangedSlices(
-            state.serverErrors,
-            state.values,
-            next,
-          ),
-        }),
-      }));
+      store.setState((state) => {
+        const { unreadable, schemaErrors } = releaseUnreadable(
+          state,
+          releaseChangedSlices(unreadableOf(state), state.values, next),
+        );
+        return {
+          ...state,
+          values: next,
+          unreadable,
+          ...errorChannels(state, {
+            schemaErrors,
+            serverErrors: releaseChangedSlices(
+              state.serverErrors,
+              state.values,
+              next,
+            ),
+          }),
+        };
+      });
     },
     setTouched: (path: string, touched: boolean = true) =>
       store.setState((state) => ({
@@ -1809,6 +1948,38 @@ export const createForm = <
           }),
         };
       }),
+    setUnreadable: (path: string, input: UnreadableInput | null) => {
+      store.setState((state) => {
+        const current = unreadableOf(state);
+        if (input === null && !Object.hasOwn(current, path)) return state;
+        const { unreadable, schemaErrors } = releaseUnreadable(
+          state,
+          input === null
+            ? omitKey(current, path)
+            : { ...current, [path]: input },
+        );
+        return {
+          ...state,
+          unreadable,
+          ...errorChannels(state, { schemaErrors }),
+        };
+      });
+      return () =>
+        store.setState((state) => {
+          const current = unreadableOf(state);
+          const mine = Object.keys(current).find((k) => current[k] === input);
+          if (mine === undefined) return state;
+          const { unreadable, schemaErrors } = releaseUnreadable(
+            state,
+            omitKey(current, mine),
+          );
+          return {
+            ...state,
+            unreadable,
+            ...errorChannels(state, { schemaErrors }),
+          };
+        });
+    },
     updateState: (updater) => {
       // The updater runs against the current state OUTSIDE setState so the
       // op-log decision below can precede the notification: subscribers
@@ -1851,13 +2022,25 @@ export const createForm = <
           : next.values !== state.values
             ? releaseChangedSlices(state.serverErrors, state.values, next.values)
             : state.serverErrors;
+      const released = releaseUnreadable(
+        state,
+        patch.unreadable ??
+          (next.values !== state.values
+            ? releaseChangedSlices(
+                unreadableOf(state),
+                state.values,
+                next.values,
+              )
+            : unreadableOf(state)),
+        patch.schemaErrors === undefined
+          ? state.schemaErrors
+          : dropEmptyLists(patch.schemaErrors),
+      );
       store.setState(() => ({
         ...next,
+        unreadable: released.unreadable,
         ...errorChannels(state, {
-          schemaErrors:
-            patch.schemaErrors === undefined
-              ? state.schemaErrors
-              : dropEmptyLists(patch.schemaErrors),
+          schemaErrors: released.schemaErrors,
           serverErrors,
         }),
       }));
@@ -1872,6 +2055,7 @@ export const createForm = <
         ...state,
         values,
         initialValues: values,
+        unreadable: noUnreadable,
         ...errorChannels(state, {
           schemaErrors: emptyErrors,
           serverErrors: emptyErrors,
@@ -1913,8 +2097,14 @@ export const createForm = <
           ...state,
           values: init,
           initialValues: init,
+          // The text goes even under keepErrors, and its message with it: the
+          // inputs show the reset values again.
+          unreadable: noUnreadable,
           ...(resetOptions?.keepErrors === true
-            ? {}
+            ? errorChannels(state, {
+                schemaErrors: releaseUnreadable(state, noUnreadable)
+                  .schemaErrors,
+              })
             : errorChannels(state, {
                 schemaErrors: emptyErrors,
                 serverErrors: emptyErrors,
@@ -1966,6 +2156,7 @@ export const createForm = <
         values: initialSlot.exists
           ? setAtPath(state.values, path, initialSlot.value, kindAt)
           : state.values,
+        unreadable: releaseSpine(unreadableOf(state), path),
         // A runtime "" path scopes the whole form (the imperative surface is
         // string-typed even though FieldPath excludes ""). Server entries
         // follow the setValue release contract (releaseSpine).
