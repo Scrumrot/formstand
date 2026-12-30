@@ -2,7 +2,7 @@
 
 ## Core utilities
 
-Exported for building on top of the same primitives the library uses:
+Exported for building on top of the same primitives the library uses. Everything in this section is also in `formstand/core`, which does not load React: import from there in [server code](../ssr#react-19-form-actions).
 
 ```ts
 parsePath(path: string): readonly PathSegment[]   // "a.0.b" → ["a", 0, "b"]

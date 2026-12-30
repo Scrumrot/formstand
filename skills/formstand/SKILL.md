@@ -14,7 +14,7 @@ npm install formstand zod zustand
 npm install -D formstand-cli   # optional, the binary is formstand-gen
 ```
 
-Imports: `formstand` (everything below), `formstand/devtools` (the panel), `formstand/testing` (store-level test drivers). Nothing else is public.
+Imports: `formstand` (everything below), `formstand/core` (`createForm`, validation, paths, `persistForm`, without React: use it in server actions and server components, where the main entry fails to load), `formstand/devtools` (the panel), `formstand/testing` (store-level test drivers). Nothing else is public.
 
 ## The model in five lines
 

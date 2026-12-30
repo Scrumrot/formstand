@@ -1,66 +1,9 @@
-export { createForm } from "./core/createForm";
-export type {
-  Form,
-  CreateFormOptions,
-  SubmitHandler,
-  InvalidSubmitHandler,
-  SubmitOptions,
-  SubmitResult,
-  ResetOptions,
-  ReadonlyStoreApi,
-  FieldSnapshot,
-  // The path type the error writers and field validators take: FieldPath
-  // plus the root "" (a schema-wide refine's key).
-  ErrorPath,
-} from "./core/createForm";
-export type {
-  FormState,
-  ErrorMap,
-  BoolMap,
-  UnreadableInput,
-} from "./core/types";
-export { parsePath, getAtPath, setAtPath } from "./core/path";
-export type { PathSegment } from "./core/path";
-export type {
-  // The array-path filter and item type the array ops and useFieldArray
-  // are typed with; ArrayPathsOf below is the form-level spelling.
-  ArrayFieldPath,
-  ArrayItemOf,
-  DefaultPathDepth,
-  FieldPath,
-  FieldValue,
-  PathDepth,
-} from "./core/fieldPath";
-export {
-  flattenIssues,
-  validateSync,
-  validateAsync,
-  isAsyncRequiredError,
-  // The schema-introspection rule behind useField's emptyValue — exported so
-  // adapters for other UI kits can share it (like numberToInputText /
-  // parseNumberText below).
-  emptyValueForSchema,
-  isClearableSchema,
-} from "./core/validation";
-export type {
-  ValidationResult,
-  SettledValidationResult,
-  FieldValidationResult,
-  SettledFieldValidationResult,
-  FieldsValidationResult,
-  SettledFieldsValidationResult,
-} from "./core/validation";
-export { shouldValidateOn } from "./core/mode";
-export type { ValidationMode, ValidationTrigger } from "./core/mode";
-export { persistForm } from "./core/persist";
+// Everything without React: createForm, validation, paths, persistForm. On its
+// own as formstand/core.
+export * from "./core/index";
 // The React lifecycle wrapper: owns the mount/dispose effect (StrictMode
 // safe) and returns a reference-stable handle.
 export { usePersistForm } from "./react/usePersistForm";
-export type {
-  PersistStorage,
-  PersistOptions,
-  PersistHandle,
-} from "./core/persist";
 
 export { useForm } from "./react/useForm";
 // The raw-text editing pattern behind useNumberInput, generalized to any

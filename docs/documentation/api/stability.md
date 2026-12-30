@@ -28,6 +28,10 @@ Everything exported from the main entry is public, with the type split the decla
 
 **The structural form contracts.** `FieldFormApi`, `FormStateApi` and `FieldArrayFormApi` are what the hooks and components accept in place of a `Form`, so reusable components can be written against them. They follow one rule: a member added after the contract shipped is **optional** and is probed before use, so a hand-rolled implementation written against an earlier version keeps working and simply lacks the behaviour the new member backs. `validateField`, `validateFieldAsync`, `setError`, `clearErrors`, `setTouched` and `setValue` on `FieldArrayFormApi` are the current examples, with `setUnreadable` on `FieldFormApi`.
 
+## The `formstand/core` entry
+
+The main entry's React-free part, under the same promise: form construction, validation, paths and `persistForm`, with their types. The names are the same objects in both entries, so a form made by one works with the hooks of the other. It loads where React's server build is resolved, and that is part of the promise.
+
 ## The `formstand/testing` and `formstand/devtools` entries
 
 `formstand/testing` exports `fillField`, `blurField`, `fillAndBlurField`, `fillFields`, `submitForm`; all five are public, and the CLI's generated specs depend on them.
