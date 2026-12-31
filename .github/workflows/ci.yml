@@ -57,7 +57,7 @@ jobs:
       - name: Build
         run: npm run build
 
-      # formstand/core must load under React's server build, and all entries
+      # formstand/core must load without React, and all entries
       # must share one core. Both are properties of dist/, not of src/.
       - name: Check the built entries
         run: node scripts/check-entries.mjs

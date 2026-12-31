@@ -102,7 +102,7 @@ A submission that fails validation returns the **previous** state unchanged: the
 
 One rule that holds on every path: a `"use server"` function must parse `data` with the same schema on the server, every time it runs. The bridge validates in the browser before calling the action, but a server action is a network endpoint, and any client can invoke it with arbitrary arguments; the `data` it receives is typed as `z.output<typeof schema>` only because the client promised so. The bridge shapes the hydrated experience (errors in the store, touched fields, pending state); it is not a guard the server can rely on.
 
-On the server, import from `formstand/core`. It is the library without React: `createForm`, the validation functions, the path helpers and `persistForm`. The main entry cannot be loaded there, because it calls `createContext`, which React's server build does not have.
+The server can judge the data with formstand's own validation, so its errors come back in the shape the form uses. `formstand/core` is the library without React: `createForm`, the validation functions, the path helpers and `persistForm`. Next.js accepts either entry in server code. Plain Node, such as a separate API server or a worker, needs `formstand/core`, because the main entry imports React.
 
 ```ts
 "use server";

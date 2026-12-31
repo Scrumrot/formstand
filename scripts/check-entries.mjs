@@ -1,8 +1,8 @@
 // Checks two promises about the BUILT entries that the test suite, which runs
 // on src/, cannot see. Runs after `npm run build`.
 //
-// 1. formstand/core loads where React's server build is resolved (server
-//    actions and server components), in both module formats.
+// 1. formstand/core loads where React is not installed, and where React's
+//    server build is resolved, in both module formats.
 // 2. Every entry shares one copy of the core. The core keeps module state (the
 //    array op log), so with a copy each, a form made by formstand/core is a
 //    stranger to formstand's hooks: they guess which of two equal rows was
@@ -55,8 +55,30 @@ const keepsTheRightRows = ({ createForm }, { useFieldArray }) => {
   return after.join() === before.slice(1).join();
 };
 
+// A loader hook that refuses React stands in for its absence: the repo's own
+// node_modules would otherwise answer.
+const withoutReact = (source) => `
+  import { registerHooks } from "node:module";
+  registerHooks({ resolve: (name, context, next) => {
+    if (/^react(-dom)?(\\/|$)/.test(name)) throw new Error("React was imported");
+    return next(name, context);
+  } });
+  ${source}`;
+
 const url = (file) => new URL(`../dist/${file}`, import.meta.url).href;
 const checks = [
+  [
+    "formstand/core (ESM) loads without React",
+    loadsOnTheServer(
+      withoutReact(`await import(${JSON.stringify(url("core/index.js"))})`),
+    ),
+  ],
+  [
+    "formstand/core (CJS) loads without React",
+    loadsOnTheServer(
+      withoutReact(`await import(${JSON.stringify(url("core/index.cjs"))})`),
+    ),
+  ],
   [
     "formstand/core (ESM) loads under react-server",
     loadsOnTheServer(`await import(${JSON.stringify(url("core/index.js"))})`),

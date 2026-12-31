@@ -5,8 +5,8 @@
 ### Added
 
 - `formstand/core`: `createForm`, validation, paths and `persistForm` without
-  React. Server actions and server components can import it; the main entry
-  fails to load there on `createContext`.
+  React, for an API server, a worker or a script that validates with the same
+  schema. The main entry needs React installed to load at all.
 - `form.setUnreadable(path, { text, message? } | null)`, `field.unreadable`
   and `field.setUnreadable`: how an input that parses text itself tells the
   form it is showing something it could not read. `NumberField`,
