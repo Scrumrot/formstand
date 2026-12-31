@@ -1,7 +1,9 @@
-// formstand/core: the form without React. The main entry calls createContext as
-// it loads, which React's server build does not have, so importing it from a
-// server action or a server component throws before any of it runs. Nothing
-// under src/core imports React, and tests/core-entry.test.ts keeps it so.
+// formstand/core: the form without React, for code that runs in plain Node. The
+// main entry imports React, so it cannot load where React is not installed,
+// nor as an ES module under React's server build, which has no createContext
+// to import. (Next.js bundles server code and gets past both: the main entry
+// works there.) Nothing under src/core imports React, and
+// tests/core-entry.test.ts keeps it so.
 //
 // This file is also the main entry's list of these names (src/index.ts
 // re-exports it whole), so an export added here is in both.

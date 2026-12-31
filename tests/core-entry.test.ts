@@ -4,9 +4,9 @@ import { describe, expect, it } from "vitest";
 import * as core from "formstand/core";
 import * as main from "formstand";
 
-// formstand/core is for code React's server build runs, where a React client
-// API is missing at load. scripts/check-entries.mjs loads the built entry
-// there; this names the file when an import creeps in.
+// formstand/core is for code that runs without React, or against its server
+// build. scripts/check-entries.mjs loads the built entry in both places; this
+// names the file when an import creeps in.
 describe("formstand/core", () => {
   it("imports nothing that brings React in", () => {
     const allowed = ["zod", "zustand/middleware", "zustand/vanilla"];

@@ -30,7 +30,7 @@ Everything exported from the main entry is public, with the type split the decla
 
 ## The `formstand/core` entry
 
-The main entry's React-free part, under the same promise: form construction, validation, paths and `persistForm`, with their types. The names are the same objects in both entries, so a form made by one works with the hooks of the other. It loads where React's server build is resolved, and that is part of the promise.
+The main entry's React-free part, under the same promise: form construction, validation, paths and `persistForm`, with their types. The names are the same objects in both entries, so a form made by one works with the hooks of the other. It loads without React installed, and that is part of the promise.
 
 ## The `formstand/testing` and `formstand/devtools` entries
 
