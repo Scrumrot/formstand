@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.27.0 — 2026-12-31
 
 ### Added
 
@@ -22,10 +22,6 @@
   blur wiped it without an error. It now stays on screen, makes the field
   invalid in every validation pass, and blocks submit until it is corrected,
   cleared or reset. The error uses the field schema's own words.
-- formstand-cli: the generated mui, chakra, mantine and antd number fields
-  carried a copy of the old rule. They now call the library's
-  `useNumberInput`, so regenerate to pick this up; later fixes to the rule
-  arrive with a library upgrade.
 - formstand no longer imports zod at run time, only its types. An app that
   writes `import * as z from "zod"` and bundles with esbuild used to ship all
   of zod, every locale included, because the library asked for it: a small
@@ -45,6 +41,16 @@
   time, and resolve to that verdict. A field that itself changed in flight
   is still left to its own trigger. An async refine can be called more often
   than before in this one case.
+
+## formstand-cli 0.26.2 — 2026-12-31
+
+### Fixed
+
+- The generated mui, chakra, mantine and antd number fields carried a copy
+  of the number input rule that let Enter submit the last good value from
+  behind text like `24O0`. They now call the library's `useNumberInput`, so
+  regenerate to pick this up, with formstand 0.27.0 or newer for the fix
+  itself. Later fixes to the rule arrive with a library upgrade.
 
 ## formstand-cli 0.26.1 — 2026-12-18
 
