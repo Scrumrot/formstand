@@ -7,7 +7,7 @@ description: Write React 19 forms with formstand, the zod-schema-first form libr
 
 formstand is form state for React 19 where the zod schema is the source of truth. The schema gives the value types, the validation, the set of typed field paths, and enough shape for `formstand-cli` to write the component. State lives in one plain zustand store per form, so everything the hooks do is also available imperatively.
 
-Versions this skill describes: formstand 0.26, formstand-cli 0.26, zod 4, zustand 5, React 19. Peer dependencies: `zod ^4.2`, `zustand ^5.0`, `react ^19.0`. zod is not swappable: there is no resolver layer, no Standard Schema adapter, and no `register`.
+Versions this skill describes: formstand 0.27, formstand-cli 0.26, zod 4, zustand 5, React 19. Peer dependencies: `zod ^4.2`, `zustand ^5.0`, `react ^19.0`. zod is not swappable: there is no resolver layer, no Standard Schema adapter, and no `register`.
 
 ```bash
 npm install formstand zod zustand
